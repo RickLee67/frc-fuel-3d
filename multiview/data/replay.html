@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3D replay</title>
+<style>
+:root {
+  --bg: #0f141a; --floor: #1a232d; --grid: #253241; --line: #40546a; --panel: #151c24; --hair: #2a3745; --press: #22303d;
+  --ink: #eef3f8; --ink2: #a3b3c3; --ball: #ffd43b; --ball-edge: #8a6a00; --scored: #ffd43b; --missed: #8797a8; --pass: #2fb7a3;
+  --pick: #ffffff; --red: #e5484d; --blue: #3b82f6; --halo: rgba(15, 20, 26, .85); color-scheme: dark;
+}
+:root[data-theme="light"] {
+  --bg: #eef1f4; --floor: #dde4ea; --grid: #cbd4dc; --line: #93a3b2; --panel: #ffffff; --hair: #d5dde4; --press: #e6ecf1;
+  --ink: #16202b; --ink2: #51616f; --ball: #f5c211; --ball-edge: #6b5200; --scored: #a87900; --missed: #76848f; --pass: #0f8a78;
+  --pick: #0b1118; --red: #d93a40; --blue: #2563eb; --halo: rgba(255, 255, 255, .88); color-scheme: light;
+}
+/* Colors drawn over the broadcast. The video is behind them, so they don't change with the light or dark theme. */
+:root { --on-blue: #40b0ff; --on-red: #ff6b6b; --on-missed: #ebebeb; --on-pass: #3cc8aa; --on-pick: #a6ff4d; --plate-blue: #145cbe; --plate-red: #c02832; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--ink); overflow: hidden;
+  font: 15px/1.5 system-ui, sans-serif;
+}
+#app { height: 100%; display: grid; grid-template: "head head" auto "stage side" minmax(0, 1fr) "deck deck" auto / minmax(0, 1fr) 344px; }
+header { grid-area: head; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 16px; border-bottom: 1px solid var(--hair); }
+h1 { font-size: 17px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+.set { display: flex; flex-wrap: wrap; gap: 4px; }
+.push { margin-left: auto; }
+button {
+  font: inherit; font-size: 14px; color: var(--ink); background: transparent; border: 1px solid var(--hair); border-radius: 6px;
+  min-height: 34px; padding: 4px 11px; cursor: pointer;
+}
+button:hover { background: var(--press); }
+button[aria-pressed="true"] { background: var(--press); border-color: var(--ink2); }
+button:focus-visible, canvas:focus-visible { outline: 2px solid var(--pick); outline-offset: 2px; }
+#stage { grid-area: stage; position: relative; min-height: 0; overflow: hidden; }
+#view { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#view.held { cursor: grabbing; }
+#reel { grid-area: film; position: relative; overflow: hidden; background: #000; border-left: 1px solid var(--hair); }
+#film { width: 100%; display: block; }
+#app.over #reel { grid-area: stage; border: 0; }
+#app.over #film { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; }
+#app.over #stage { z-index: 1; }
+#app.filmed { grid-template: "head head" auto "stage film" auto "stage side" minmax(0, 1fr) "deck deck" auto / minmax(0, 1fr) min(42vw, 640px); }
+#key { position: absolute; left: 14px; bottom: 10px; display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink2); pointer-events: none; }
+#key span { display: inline-flex; align-items: center; gap: 6px; }
+#key i { width: 20px; height: 0; border-top: 3px solid; }
+#app.over #key { display: none; }
+aside { grid-area: side; border-left: 1px solid var(--hair); background: var(--panel); overflow: auto; padding: 14px 16px; }
+aside section + section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--hair); }
+.dim { color: var(--ink2); }
+.small { font-size: 13px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin: 0; }
+dt { color: var(--ink2); }
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.big { font-size: 28px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 14px; }
+th, td { padding: 5px 0 5px 8px; text-align: right; font-weight: 400; border-bottom: 1px solid var(--hair); }
+th { color: var(--ink2); }
+th:first-child, td:first-child { text-align: left; padding-left: 0; }
+tbody tr.here { background: var(--press); }
+td button { min-height: 28px; padding: 1px 8px; margin-left: -9px; border-color: transparent; font-variant-numeric: tabular-nums; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+footer { grid-area: deck; position: relative; z-index: 2; border-top: 1px solid var(--hair); background: var(--panel); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 16px; padding: 8px 16px 10px; align-items: center; }
+#drive { display: grid; gap: 6px; }
+#clock { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; min-width: 6.5ch; }
+#play { min-width: 74px; }
+.row { display: flex; align-items: center; gap: 10px; }
+#line { position: relative; height: 118px; }
+#bars { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; touch-action: none; }
+#tip { position: absolute; bottom: 100%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--hair); border-radius: 6px; padding: 6px 10px; font-size: 13px; white-space: nowrap; pointer-events: none; font-variant-numeric: tabular-nums; }
+#tip b { font-weight: 600; margin-right: 6px; }
+[hidden] { display: none !important; }
+@media (max-width: 860px) {
+  body { overflow: auto; }
+  #app { height: auto; min-height: 100%; grid-template: "head" auto "stage" 52svh "deck" auto "side" auto / minmax(0, 1fr); }
+  aside { border-left: 0; border-top: 1px solid var(--hair); overflow: visible; }
+  footer { grid-template-columns: minmax(0, 1fr); }
+  #drive { grid-template-columns: auto 1fr; align-items: center; }
+  .push { margin-left: 0; }
+  #reel { border-left: 0; }
+  #app.filmed { grid-template: "head" auto "film" auto "stage" 46svh "deck" auto "side" auto / minmax(0, 1fr); }
+  #app.over { grid-template: "head" auto "stage" 56.25vw "deck" auto "side" auto / minmax(0, 1fr); }
+  button { min-height: 40px; }
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1 id="name"></h1>
+    <div class="set" id="spots" role="group" aria-label="Viewpoint"></div>
+    <div class="set push">
+      <button id="filmed" aria-pressed="false" hidden>Original video</button>
+      <button id="long" aria-pressed="false">Keep trails</button>
+      <button id="theme">Light</button>
+    </div>
+  </header>
+  <div id="stage">
+    <canvas id="view" tabindex="0"></canvas>
+    <div id="key">
+      <span><i style="border-color:var(--scored)"></i>scores</span>
+      <span><i style="border-color:var(--missed)"></i>misses</span>
+      <span><i style="border-color:var(--pass)"></i>pass</span>
+      <span><i style="border-color:currentColor;border-top-style:dashed"></i>not seen, estimated</span>
+    </div>
+  </div>
+  <div id="reel" hidden><video id="film" muted playsinline preload="auto"></video></div>
+  <aside>
+    <section id="ball" aria-live="polite"></section>
+    <section id="teams" hidden></section>
+    <section id="score"></section>
+    <section id="notes" hidden></section>
+  </aside>
+  <footer>
+    <div id="drive">
+      <div class="row"><button id="play">Play</button><span id="clock"></span></div>
+      <div class="set" id="speeds" role="group" aria-label="Playback speed"></div>
+    </div>
+    <div id="line">
+      <canvas id="bars" tabindex="0" role="slider" aria-label="Time"></canvas>
+      <div id="tip" hidden></div>
+    </div>
+  </footer>
+</div>
+<script>
+"use strict";
+const DATA = /*DATA*/null;
+
+const $ = id => document.getElementById(id);
+const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
+const mix = (a, b, k) => a + (b - a) * k;
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const metres = list => list.map(v => v / 100);
+const SIDE = { blue: "Blue", red: "Red" };
+const VIEW = { main: "Main camera", left: "Left camera", right: "Right camera" };
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const make = (tag, text, css) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (css) e.className = css; return e; };
+const clockText = t => { const s = Math.max(t, 0); return `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`; };
+
+const F = DATA.field, BALL = F.ball / 100, TOP = F.hub_top / 100, HALF = F.hub_half / 100, L = F.length / 200, W = F.width / 200;
+const HUBS = Object.fromEntries(Object.entries(F.hubs).map(([side, h]) => [side, { middle: metres(h.middle), opening: h.opening.map(metres), net: h.net.map(metres), exits: h.exits.map(hole => hole.map(metres)) }]));
+const TAGS = F.tags.map(corners => corners.map(metres));
+const CAMERAS = DATA.cameras.map(c => ({ ...c, place: metres(c.place), corners: c.corners.map(metres) }));
+const SHOTS = DATA.shots.map((s, id) => ({ ...s, id, stop: s.start + (s.path.length / 3 - 1) * DATA.step }));
+const VOLLEYS = DATA.volleys.map(v => ({ ...v, path: v.path.map(metres) }));
+/** When a team was shooting: from just before the first ball of each volley to just after its last. */
+const firing = team => VOLLEYS.flatMap(v => { const mine = v.time.filter((_, k) => v.team[k] && v.team[k][0] === team); return mine.length ? [[mine[0] - 0.15, mine[mine.length - 1] + 0.25]] : []; });
+const ROBOTS = DATA.robots.map(r => ({ ...r, firing: firing(r.team) }));
+for (const s of SHOTS) if (s.arrival) s.stop = Math.min(s.stop, Math.max(s.arrival.time, s.start + 0.01));
+const EDGE = DATA.phases.length ? [DATA.phases[0].start - 2, DATA.phases[DATA.phases.length - 1].stop + 4]
+  : [Math.min(...SHOTS.map(s => s.start), 1e9) - 1, Math.max(...SHOTS.map(s => s.stop), 0) + 2];
+const BEGIN = SHOTS.length ? Math.max(0, EDGE[0]) : 0, END = SHOTS.length ? Math.max(Math.min(EDGE[1], DATA.seconds), BEGIN + 1) : Math.max(DATA.seconds, 1);
+
+/** Position of ball s at time t (m). */
+function at(s, t) {
+  const last = s.path.length / 3 - 1, k = clamp((t - s.start) / DATA.step, 0, last), i = Math.min(Math.floor(k), Math.max(last - 1, 0)), f = last ? k - i : 0, j = last ? i + 1 : i;
+  return [0, 1, 2].map(a => mix(s.path[3 * i + a], s.path[3 * j + a], f) / 100);
+}
+function wasSeen(s, t) {
+  for (let i = 0; i < s.seen.length; i += 2) if (t >= s.seen[i] - 0.02 && t <= s.seen[i + 1] + 0.02) return true;
+  return false;
+}
+/** Position of robot r at time t (m), and roughly how far off it may be (m): 0 while a camera sees it. */
+function stand(r, t) {
+  const last = r.loose.length - 1, k = clamp(t / DATA.robot_step, 0, last), i = Math.min(Math.floor(k), Math.max(last - 1, 0)), j = Math.min(i + 1, last), f = k - i;
+  return { x: mix(r.path[2 * i], r.path[2 * j], f) / 100, y: mix(r.path[2 * i + 1], r.path[2 * j + 1], f) / 100, loose: r.loose[Math.round(k)] / 100, sure: r.sure[Math.round(k)] };
+}
+const tint = s => s.kind !== "hub" ? s.kind : s.goal >= 0.5 ? "scored" : "missed";
+const shown = s => !only || (s.team && s.team[0] === only);
+const teamText = ([team, sure]) => sure >= 0.8 ? team : `${team}?`;
+/**
+ * Goals up to time t for an alliance, its human player, or one team. Each entry of DATA.tally adds one to the
+ * count: [time, alliance, team number or human or unknown]. Together they add up to the alliance's total.
+ */
+const goalsUntil = (side, t) => DATA.tally.filter(g => g[1] === side && g[0] <= t).length;
+const handUntil = (side, t) => DATA.tally.filter(g => g[1] === side && g[2] === "human" && g[0] <= t).length;
+const madeUntil = (team, t) => DATA.tally.filter(g => g[2] === team && g[0] <= t).length;
+// When each frame of the video was captured (s). Each of the three views has its own times.
+const FILM = DATA.film, TIMES = Object.fromEntries(Object.entries(FILM.times).map(([view, steps]) => { let sum = 0; return [view, steps.map(step => (sum += step) / 1000)]; }));
+function frameAt(t) { const list = TIMES.main; let a = 0, b = list.length; while (b - a > 1) { const m = (a + b) >> 1; list[m] <= t ? a = m : b = m; } return a; }
+
+let wide = 1, high = 1, dense = 1, P = null;
+let now = BEGIN, playing = false, speed = 1, picked = null, only = null, keep = false, dirty = true, ink = {};
+const eye = { yaw: 0, pitch: 0.5, far: 17, fov: 40, target: [0, 0, 0.6] };
+let glide = null;
+
+function readInk() {
+  const css = getComputedStyle(document.documentElement);
+  for (const name of ["bg", "floor", "grid", "line", "panel", "hair", "ink", "ink2", "ball", "ball-edge", "scored", "missed", "pass", "pick", "red", "blue", "halo", "on-blue", "on-red", "on-missed", "on-pass", "on-pick", "plate-blue", "plate-red"]) ink[name] = css.getPropertyValue("--" + name).trim();
+  paintBall();
+}
+/**
+ * Ask the browser to draw every canvas on the CPU. The GPU plays the video, and if the canvas used it too they
+ * would compete: with integrated graphics the video drops to half speed.
+ */
+const brush = canvas => canvas.getContext("2d", { willReadFrequently: true });
+const sprite = document.createElement("canvas");
+function paintBall() {
+  sprite.width = sprite.height = 96;
+  const c = brush(sprite), g = c.createRadialGradient(36, 32, 4, 48, 48, 47);
+  g.addColorStop(0, "#fff6c8"); g.addColorStop(0.35, ink.ball); g.addColorStop(0.85, ink.ball); g.addColorStop(1, ink["ball-edge"]);
+  c.fillStyle = g; c.beginPath(); c.arc(48, 48, 47, 0, 7); c.fill();
+}
+
+// in a narrow window (phone held upright) widen the view so the whole field fits side to side
+const widen = () => Math.max(1, 1.7 * high / wide);
+const mainCamera = CAMERAS.find(c => c.view === "main");
+// look from the main camera's side, so left and right match the broadcast
+const front = mainCamera && mainCamera.place[1] < 0 ? -Math.PI / 2 : Math.PI / 2;
+function through(view) {
+  const c = CAMERAS.filter(c => c.view === view).reduce((best, c) => !best || (now >= c.start && now < c.stop) ? c : best, null), d = c.ahead, far = 7;
+  const half = Math.max(Math.tan(c.tall * Math.PI / 360), Math.tan(c.wide * Math.PI / 360) * high / wide) / widen();
+  return { yaw: Math.atan2(-d[1], -d[0]), pitch: Math.asin(clamp(-d[2], -1, 1)), far, fov: clamp(Math.atan(half) * 360 / Math.PI, 8, 110), target: c.place.map((v, i) => v + far * d[i]) };
+}
+const hubSpot = side => { const x = HUBS[side].middle[0]; return { yaw: front + (x > 0 ? 1 : -1) * (front > 0 ? 0.75 : -0.75), pitch: 0.42, far: 6.2, fov: 42, target: [x, 0, 1.5] }; };
+const SPOTS = [
+  // null: draw the 3D over the video
+  ...(DATA.video && mainCamera ? [["Broadcast", null]] : []),
+  ["Field", () => ({ yaw: front, pitch: 0.7, far: 16.2, fov: 42, target: [0, 0, 0.5] })],
+  ["Top", () => ({ yaw: front, pitch: 1.55, far: 15, fov: 42, target: [0, 0, 0] })],
+  ["Blue HUB", () => hubSpot("blue")], ["Red HUB", () => hubSpot("red")],
+  ...["main", "left", "right"].filter(view => CAMERAS.some(c => c.view === view)).map(view => [VIEW[view], () => through(view)]),
+];
+function goTo(k) {
+  [...$("spots").children].forEach((b, i) => b.setAttribute("aria-pressed", i === k)); dirty = true;
+  if (!SPOTS[k][1]) { setOver(true); return; }
+  // when leaving the broadcast, fly out from the main camera
+  if (over) { setOver(false); Object.assign(eye, through("main")); }
+  const next = SPOTS[k][1]();
+  const turn = ((next.yaw - eye.yaw + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+  glide = { from: { ...eye, target: [...eye.target] }, to: { ...next, yaw: eye.yaw + turn }, since: performance.now(), span: calm ? 1 : 550 };
+}
+function released() { glide = null; for (const b of $("spots").children) b.setAttribute("aria-pressed", false); dirty = true; }
+
+const view = $("view"), ctx = brush(view), NEAR = 0.15;
+function aim() {
+  const cp = Math.cos(eye.pitch), sp = Math.sin(eye.pitch), cy = Math.cos(eye.yaw), sy = Math.sin(eye.yaw);
+  const place = [eye.target[0] + eye.far * cp * cy, eye.target[1] + eye.far * cp * sy, eye.target[2] + eye.far * sp];
+  const tall = Math.tan(eye.fov * Math.PI / 360) * widen();
+  P = { place, right: [-sy, cy, 0], up: [-sp * cy, -sp * sy, cp], ahead: [-cp * cy, -cp * sy, -sp], f: high / 2 / tall };
+}
+/** Look through a real camera instead. look is the position and size of the video on the canvas. */
+function aimThrough({ lens }) {
+  const [right, down, ahead] = lens.turn;
+  P = { place: lens.place, right, up: down.map(v => -v), ahead, f: lens.f * look.size, lens, x: look.x + lens.x * look.size, y: look.y + lens.y * look.size };
+}
+// Broadcast lenses are wide-angle: something a radians off the axis appears f*a*(1 + k1*a^2 + k2*a^4) from the
+// center. The formula stops working when a is too large; most is the limit.
+for (const { lens } of CAMERAS) { lens.most = 0; while (lens.most < 1.5 && 1 + 3 * lens.k1 * lens.most ** 2 + 5 * lens.k2 * lens.most ** 4 > 0.05) lens.most += 0.01; }
+function bent(q) {
+  const a = Math.min(Math.atan2(Math.hypot(q[0], q[1]), q[2]), P.lens.most), { k1, k2 } = P.lens;
+  return { a, far: a * (1 + k1 * a ** 2 + k2 * a ** 4), slope: 1 + 3 * k1 * a ** 2 + 5 * k2 * a ** 4 };
+}
+function local(p) { const d = [p[0] - P.place[0], p[1] - P.place[1], p[2] - P.place[2]]; return [dot(d, P.right), dot(d, P.up), dot(d, P.ahead)]; }
+function flat(q) {
+  if (!P.lens) return [wide / 2 + P.f * q[0] / q[2], high / 2 - P.f * q[1] / q[2]];
+  const k = P.f * bent(q).far / Math.max(Math.hypot(q[0], q[1]), 1e-9); return [P.x + k * q[0], P.y - k * q[1]];
+}
+/** Pixels per meter at q (camera coordinates). */
+function scale(q) {
+  if (!P.lens) return P.f / Math.max(q[2], NEAR);
+  const { a, far, slope } = bent(q); return P.f * Math.sqrt(slope * far / Math.max(Math.sin(a), 1e-9)) / Math.max(Math.hypot(...q), NEAR);
+}
+// x, y, pixels per meter, depth
+const show = p => { const q = local(p); return q[2] < NEAR ? null : [...flat(q), scale(q), q[2]]; };
+function cut(a, b) { const k = (NEAR - a[2]) / (b[2] - a[2]); return [mix(a[0], b[0], k), mix(a[1], b[1], k), NEAR]; }
+function outline(points, closed = true) {
+  const q = points.map(local), out = [], n = q.length;
+  for (let i = 0; i < n; i++) {
+    const a = q[i], b = q[(i + 1) % n];
+    if (a[2] >= NEAR) out.push(a);
+    if ((closed || i < n - 1) && (a[2] >= NEAR) !== (b[2] >= NEAR)) out.push(cut(a, b));
+  }
+  if (out.length < 2) return false;
+  out.forEach((one, i) => { const [x, y] = flat(one); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  if (closed) ctx.closePath();
+  return true;
+}
+function face(points, fill, stroke, width = 1) {
+  ctx.beginPath(); if (!outline(points)) return;
+  if (fill) { ctx.fillStyle = fill; ctx.fill("evenodd"); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke(); }
+}
+function stroke(points, colour, width = 1, dash) {
+  ctx.beginPath(); if (!outline(points, false)) return;
+  ctx.strokeStyle = colour; ctx.lineWidth = width; if (dash) ctx.setLineDash(dash); ctx.stroke(); if (dash) ctx.setLineDash([]);
+}
+function label(text, x, y, size = 13, colour = ink.ink, align = "center") {
+  ctx.font = `600 ${size}px system-ui,sans-serif`; ctx.textAlign = align; ctx.textBaseline = "middle";
+  ctx.lineWidth = 4; ctx.lineJoin = "round"; ctx.strokeStyle = ink.halo; ctx.strokeText(text, x, y); ctx.fillStyle = colour; ctx.fillText(text, x, y);
+}
+
+function floor() {
+  face([[-L, -W, 0], [L, -W, 0], [L, W, 0], [-L, W, 0]], ink.floor, ink.line, 1.5);
+  for (let x = Math.ceil(-L); x <= L; x++) stroke([[x, -W, 0], [x, W, 0]], ink.grid);
+  for (let y = Math.ceil(-W); y <= W; y++) stroke([[-L, y, 0], [L, y, 0]], ink.grid);
+  stroke([[0, -W, 0], [0, W, 0]], ink.line, 2);
+  for (const side of ["blue", "red"]) {
+    const x = Math.sign(HUBS[side].middle[0]) * L;
+    stroke([[x, -W, 0], [x, W, 0]], ink[side], 3);
+    face([[x, -W, 0], [x, W, 0], [x, W, 1.98], [x, -W, 1.98]], null, ink.line);
+  }
+  for (const y of [-W, W]) face([[-L, y, 0], [L, y, 0], [L, y, 0.51], [-L, y, 0.51]], null, ink.line);
+}
+function hub(side) {
+  const { middle, opening, net, exits } = HUBS[side], [x, y] = middle, colour = ink[side];
+  const square = z => [[x - HALF, y - HALF, z], [x + HALF, y - HALF, z], [x + HALF, y + HALF, z], [x - HALF, y + HALF, z]], low = square(0), up = square(TOP);
+  const behindNet = dot([Math.sign(x), 0, 0], [P.place[0] - net[0][0], 0, 0]) > 0;
+  const drawNet = () => {
+    ctx.globalAlpha = 0.14; face(net, colour); ctx.globalAlpha = 0.6;
+    for (let k = 0; k <= 6; k++) stroke([0, 1, 2].map(a => mix(net[0][a], net[1][a], k / 6)).map((v, a) => [v, mix(net[3][a], net[2][a], k / 6)]).reduce((o, [p, q]) => { o[0].push(p); o[1].push(q); return o; }, [[], []]), colour);
+    for (let k = 0; k <= 5; k++) stroke([net[0].map((v, a) => mix(v, net[3][a], k / 5)), net[1].map((v, a) => mix(v, net[2][a], k / 5))], colour);
+    ctx.globalAlpha = 1;
+  };
+  if (behindNet) drawNet();
+  for (let k = 0; k < 4; k++) {
+    const a = low[k], b = low[(k + 1) % 4], out = [b[1] - a[1], a[0] - b[0], 0];
+    if (dot(out, [P.place[0] - a[0], P.place[1] - a[1], 0]) <= 0) continue;
+    const wall = [a, b, up[(k + 1) % 4], up[k]];
+    face(wall, ink.panel); ctx.globalAlpha = k % 2 ? 0.34 : 0.24; face(wall, colour); ctx.globalAlpha = 1; face(wall, null, colour, 1.5);
+    // the exits are on the side facing the center of the field
+    if (out[0] * x < 0) for (const hole of exits) face(hole, ink.bg, colour);
+  }
+  if (P.place[2] > TOP) {
+    face(up, ink.panel); ctx.globalAlpha = 0.42; ctx.beginPath(); if (outline(up) && outline(opening)) { ctx.fillStyle = colour; ctx.fill("evenodd"); } ctx.globalAlpha = 1;
+    face(opening, ink.bg);
+  }
+  face(up, null, colour, 1.5); face(opening, null, colour, 2);
+  if (!behindNet) drawNet();
+}
+function flash(side, colour = ink.pick, width = 2.5) {
+  for (const s of SHOTS) {
+    if (!s.arrival || s.side !== side || s.goal < 0.5) continue;
+    const age = now - s.arrival.time; if (age < 0 || age > 0.45) continue;
+    const [x, y] = HUBS[side].middle, r = 0.62 + 0.7 * age, ring = [];
+    for (let k = 0; k < 28; k++) ring.push([x + r * Math.cos(k * Math.PI / 14), y + r * Math.sin(k * Math.PI / 14), TOP + 0.02]);
+    ctx.globalAlpha = 1 - age / 0.45; face(ring, null, colour, width); ctx.globalAlpha = 1;
+  }
+}
+function trail(s, from, to, items, colour, strength) {
+  const step = Math.max(DATA.step, (to - from) / 60); let a = from, p = at(s, a);
+  while (a < to - 1e-6) {
+    const b = Math.min(a + step, to), q = at(s, b), middle = local([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2]), one = [p, q], age = strength((a + b) / 2), real = wasSeen(s, (a + b) / 2), size = scale(middle), even = Math.round((a - s.start) / step) % 2;
+    if (real || even) items.push([middle[2], () => { ctx.globalAlpha = age * (real ? 1 : 0.7); stroke(one, colour, clamp((s.kind === "hub" && s.goal < 0.5 ? 0.022 : 0.034) * size, 1.2, 7)); ctx.globalAlpha = 1; }]);
+    a = b; p = q;
+  }
+}
+function draw() {
+  ctx.setTransform(dense, 0, 0, dense, 0, 0); if (over) { drawOver(); return; }
+  aim(); ctx.fillStyle = ink.bg; ctx.fillRect(0, 0, wide, high); floor();
+  const flying = SHOTS.filter(s => now >= s.start && now <= s.stop && shown(s)), hold = keep ? 4 : 0.55, items = [];
+  for (const s of flying) {
+    const p = at(s, now), c = show([p[0], p[1], 0]); if (!c) continue;
+    const r = BALL * c[2], squash = clamp(Math.abs(P.ahead[2]), 0.12, 1);
+    ctx.globalAlpha = 0.35; ctx.fillStyle = "#000"; ctx.beginPath(); ctx.ellipse(c[0], c[1], r, r * squash, 0, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+  }
+  for (const v of VOLLEYS) shooter(v);
+  for (const r of ROBOTS) robot(r, items);
+  for (const side of ["blue", "red"]) items.push([local([...HUBS[side].middle, 1])[2], () => { hub(side); flash(side); }]);
+  for (const s of SHOTS) {
+    if (s === picked || s.start > now || s.stop < now - hold || !shown(s)) continue;
+    const from = Math.max(s.start, keep ? s.start : now - hold), to = Math.min(s.stop, now), fade = keep ? clamp((hold - (now - s.stop)) / 1.5, 0, 1) : 1;
+    if (to > from) trail(s, from, to, items, ink[tint(s)], t => (keep ? 0.75 : clamp(1 - (now - t) / hold, 0, 1) * 0.9) * fade);
+  }
+  if (picked) trail(picked, picked.start, picked.stop, items, ink.pick, () => 1);
+  for (const s of flying) {
+    const p = at(s, now), c = show(p); if (!c) continue;
+    const r = Math.max(BALL * c[2], 3.2);
+    items.push([c[3] - 0.05, () => { ctx.drawImage(sprite, c[0] - r, c[1] - r, 2 * r, 2 * r); if (s === picked) { ctx.strokeStyle = ink.pick; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(c[0], c[1], r + 4, 0, 7); ctx.stroke(); } }]);
+  }
+  for (const tag of TAGS) { const c = local(tag[0]); if (c[2] > NEAR) items.push([c[2], () => { ctx.globalAlpha = 0.75; face(tag, null, ink.ink2); ctx.globalAlpha = 1; }]); }
+  items.sort((a, b) => b[0] - a[0]); for (const [, paint] of items) paint();
+  cameras(); if (picked) sightlines(picked);
+  for (const side of ["blue", "red"]) {
+    const c = show([...HUBS[side].middle, 3.45]); if (!c || c[0] < -60 || c[0] > wide + 60) continue;
+    const text = `${SIDE[side]} ${goalsUntil(side, now)}`; label(text, c[0] + 7, c[1], 17); const half = ctx.measureText(text).width / 2;
+    ctx.fillStyle = ink[side]; ctx.beginPath(); ctx.arc(c[0] - half - 5, c[1], 5.5, 0, 7); ctx.fill();
+  }
+}
+// Drawing over the broadcast
+let over = false, frame = -1, look = { size: 1, x: 0, y: 0 };
+const [WIDE, HIGH] = FILM.size, FLOOR = FILM.views.main[1] + FILM.views.main[3];
+const fitting = () => Math.min(wide / WIDE, high / HIGH);
+/** Scale and place the video. By default the whole picture just fits. */
+function lay(size = fitting(), x = 0, y = 0) {
+  size = clamp(size, fitting(), 8 * fitting());
+  // center it if it fits, otherwise don't let an edge show
+  const put = (at, room, full) => full > room ? clamp(at, room - full, 0) : (room - full) / 2;
+  look = { size, x: put(x, wide, WIDE * size), y: put(y, high, HIGH * size) };
+  film.style.transform = `translate(${look.x}px, ${look.y}px) scale(${size})`; dirty = true;
+}
+// left, top, right, bottom on the canvas of the view being drawn
+let pane = [0, 0, 1, 1];
+/** Where a part of the video (left, top, right, bottom) is on the canvas. */
+const placed = (a, b, c, d) => [look.x + a * look.size, look.y + b * look.size, look.x + c * look.size, look.y + d * look.size];
+/**
+ * Round outward to whole screen pixels and return left, top, width, height. Edges on half a pixel don't clear
+ * completely and leave faint lines.
+ */
+function snapped([a, b, c, d]) {
+  const [left, top] = [a, b].map(v => Math.floor(v * dense) / dense), [right, bottom] = [c, d].map(v => Math.ceil(v * dense) / dense);
+  return [left, top, right - left, bottom - top];
+}
+/**
+ * Draw only inside one view and return what paint returns. under: lines have to pass behind the broadcast
+ * graphics and the stone frame, so those boxes are erased afterwards. Badges don't use it, as they would be cut.
+ * There are over twenty boxes, and clipping to them is too slow: every line would be tested against every box,
+ * and the video would drop to between ten and twenty frames per second.
+ */
+function within(view, paint, under) {
+  const [x, y, w, h] = view === "main" ? [0, 0, WIDE, FLOOR] : FILM.views[view]; pane = placed(x, y, x + w, y + h);
+  ctx.save(); ctx.beginPath(); ctx.rect(...snapped(pane)); ctx.clip();
+  const made = paint(); if (under) for (const box of FILM.boxes) ctx.clearRect(...snapped(placed(...box)));
+  ctx.restore(); return made;
+}
+// phone held upright: one line per badge, so they don't overlap
+const small = () => look.size < 0.3;
+function behindHub(x, y) {
+  const from = P.place, way = [x - from[0], y - from[1]];
+  return Object.values(HUBS).some(({ middle }) => {
+    // the part of the line of sight inside the HUB: 0 is the camera, 1 is (x, y)
+    let near = 0, far = 1;
+    for (const k of [0, 1]) {
+      const [a, b] = [-HALF, HALF].map(edge => (middle[k] + edge - from[k]) / (way[k] || 1e-9)).sort((a, b) => a - b);
+      near = Math.max(near, a); far = Math.min(far, b);
+    }
+    return near < far;
+  });
+}
+const lensAt = (view, t) => CAMERAS.find(c => c.view === view && t >= c.start - 0.1 && t < c.stop + 0.1);
+/** How many seconds after now row y was captured. Rows are captured top to bottom, so lower ones are later. */
+const late = y => P.lens.roll * (y - P.y) / look.size / 60000;
+const tone = s => ink["on-" + (s.kind !== "hub" ? s.kind : s.goal >= 0.5 ? s.side : "missed")];
+const inside = (x, y) => x > pane[0] - 20 && x < pane[2] + 20 && y > pane[1] - 20 && y < pane[3] + 20;
+const setFont = size => { ctx.font = `600 ${size}px system-ui,sans-serif`; };
+/** Range for a badge's center along x or y that keeps it inside the view. */
+const reach = ({ w, h }, k) => k === "x" ? [pane[0] + w / 2 + 2, pane[2] - w / 2 - 2] : [pane[1] + h / 2 + 2, pane[3] - h / 2 - 2];
+const keepIn = one => { for (const k of ["x", "y"]) one[k] = clamp(one[k], ...reach(one, k)); return one; };
+/**
+ * Prepare a badge without drawing it. lines are [text, size], one per line. c is where it would like to be; if
+ * that is outside the view, it sticks to the edge.
+ */
+function plate(lines, c, back) {
+  const w = Math.max(...lines.map(([text, size]) => { setFont(size); return ctx.measureText(text).width; })) + 12, h = lines.reduce((sum, [, size]) => sum + 1.25 * size, 0) + 4;
+  return keepIn({ lines, back, w, h, x: c[0], y: c[1] });
+}
+function paintPlate({ lines, back, w, h, x, y }) {
+  const left = x - w / 2; let top = y - h / 2;
+  ctx.globalAlpha = 0.86; ctx.fillStyle = back; ctx.beginPath(); ctx.roundRect(left, top, w, h, 5); ctx.fill(); ctx.globalAlpha = 1;
+  ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; top += 2;
+  for (const [text, size] of lines) { setFont(size); ctx.fillText(text, left + w / 2, top + 0.65 * size); top += 1.25 * size; }
+}
+/** How far apart two badges have to be, and how much they overlap in x and y. null if they don't. */
+function clash(a, b) {
+  const need = { x: (a.w + b.w) / 2 + 3, y: (a.h + b.h) / 2 + 3 }, over = { x: need.x - Math.abs(a.x - b.x), y: need.y - Math.abs(a.y - b.y) };
+  return over.x > 0.01 && over.y > 0.01 ? { need, over } : null;
+}
+/**
+ * Move badges apart until every one can be read. Two that overlap each give way by half, in the direction where
+ * they overlap less, and keep their original order.
+ * fixed ones (HUB counts, broadcast graphics) can't move; a badge that hits one moves to the nearest free spot.
+ */
+function settle(badges, fixed) {
+  const home = badges.map(({ x, y }) => ({ x, y }));
+  for (let round = 0, moving = true; moving && round < 40; round++) {
+    moving = false;
+    for (let i = 1; i < badges.length; i++) for (let j = 0; j < i; j++) {
+      const a = badges[i], b = badges[j], hit = clash(a, b); if (!hit) continue;
+      const k = hit.over.y < hit.over.x ? "y" : "x", way = home[i][k] >= home[j][k] ? 1 : -1, short = way * hit.need[k] - (a[k] - b[k]);
+      a[k] += short / 2; b[k] -= short / 2; moving = true;
+    }
+    for (const a of badges) for (const b of fixed) {
+      const hit = clash(a, b); if (!hit) continue;
+      // nearest free spot to the left, right, above or below that fits in the view
+      let best = null, least = Infinity;
+      for (const k of ["x", "y"]) for (const way of [-1, 1]) {
+        const to = b[k] + way * hit.need[k], far = Math.abs(to - a[k]), [from, until] = reach(a, k);
+        if (to >= from && to <= until && far < least) { best = { k, to }; least = far; }
+      }
+      if (best) { a[best.k] = best.to; moving = true; }
+    }
+    badges.forEach(keepIn);
+  }
+}
+// per view, the last draw: time, zoom, selected team, and how far each badge was moved (video px)
+const aside = { main: {}, left: {}, right: {} };
+/**
+ * Place and draw the team number and HP badges. They move aside gradually so they don't jump, but go straight to
+ * their place after a jump in time, a zoom or a change of the selected team.
+ */
+function hang(badges, fixed, name) {
+  const big = name === "main", last = aside[name], passed = now - last.time, step = (big ? 300 : 180) * passed;
+  // right after the last draw: move by step at most
+  const follows = last.size === look.size && last.only === only && passed >= 0 && passed < 0.3;
+  const home = badges.map(({ x, y }) => [x, y]), by = {}; settle(badges, fixed);
+  badges.forEach((one, i) => {
+    const [x, y] = home[i], was = follows && last.by[one.key]; let to = [(one.x - x) / look.size, (one.y - y) / look.size];
+    if (was) { const far = Math.hypot(to[0] - was[0], to[1] - was[1]), k = far > step ? step / far : 1; to = to.map((v, d) => mix(was[d], v, k)); }
+    by[one.key] = to; one.x = x + to[0] * look.size; one.y = y + to[1] * look.size;
+    if (Math.hypot(...to) > (big ? 26 : 14)) { ctx.strokeStyle = one.back; ctx.lineWidth = big ? 2 : 1.4; ctx.beginPath(); ctx.moveTo(one.x, one.y); ctx.lineTo(...one.of); ctx.stroke(); }
+  });
+  aside[name] = { time: now, size: look.size, only, by }; badges.forEach(paintPlate);
+}
+/** Outline of the HUB. Long lines are drawn in n short pieces so they bend with the lens distortion. */
+function realHub(side) {
+  const { middle: [x, y], opening, net } = HUBS[side], colour = ink["on-" + side], between = (a, b, k) => a.map((v, i) => mix(v, b[i], k));
+  const line = (a, b, n) => stroke(Array.from({ length: n + 1 }, (_, k) => between(a, b, k / n)), colour);
+  ctx.globalAlpha = 0.34;
+  for (let k = 0; k <= 6; k++) line(between(net[0], net[1], k / 6), between(net[3], net[2], k / 6), 4);
+  for (let k = 0; k <= 4; k++) line(between(net[0], net[3], k / 4), between(net[1], net[2], k / 4), 6);
+  for (const [i, j] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+    const foot = [x + i * HALF, y + j * HALF, 0], next = [x - j * HALF, y + i * HALF, 0];
+    stroke([foot, [foot[0], foot[1], TOP]], colour); line(foot, next, 4);
+  }
+  ctx.globalAlpha = 0.16; face(opening, colour); ctx.globalAlpha = 1; face(opening, null, colour, 2);
+}
+/**
+ * Whether to show a badge at c. Always in the main view; in the small views not if it is out of sight, too far
+ * away, behind a HUB, or the page is too small.
+ */
+const tagged = (x, y, c, big) => big || (look.size > 0.45 && inside(c[0], c[1]) && Math.hypot(x - P.place[0], y - P.place[1]) < 9.5 && !behindHub(x, y));
+/** Badge for a team number or HP, ideally at c. key: whose it is; goals: the count below it, null for none. */
+function badge(key, name, goals, c, side, big) {
+  const size = big ? clamp(22 * look.size, small() ? 9 : 12, 22) : clamp(15 * look.size, 9, 16);
+  return { ...plate([[name, size], ...(goals === null ? [] : [[String(goals), 0.85 * size]])], c, ink["plate-" + side]), key, of: c.slice(0, 2) };
+}
+/**
+ * The ring of a robot on the floor. Returns its badge, or null if it gets none. A question mark after the number
+ * means the team or the position is uncertain.
+ */
+function realRobot(r, big, clock) {
+  const { x, y, loose, sure } = stand(r, now), c = show([x, y, big ? 1.05 : 0.85]), other = only && only !== r.team; if (!c) return null;
+  ctx.globalAlpha = other ? 0.35 : 1; stroke([...ring(x, y, 0.55, 0.02), [x + 0.55, y, 0.02]], ink["on-" + r.side], loose ? 1.5 : 2.5, loose ? [5, 5] : undefined); ctx.globalAlpha = 1;
+  if (other || !tagged(x, y, c, big)) return null;
+  return badge(r.team, sure < 80 || loose > 1.5 ? `${r.team}?` : r.team, big && !small() ? madeUntil(r.team, clock) : null, c, r.side, big);
+}
+/** The human player stands behind the alliance wall, in the corner on their side; the badge has their goals. */
+function realHand(side, big, clock) {
+  const s = Math.sign(HUBS[side].middle[0]), x = s * (L + 0.7), y = s * 3.3, c = show([x, y, 2]);
+  return c && !only && tagged(x, y, c, big) ? badge(side, "HP", big ? handUntil(side, clock) : null, c, side, big) : null;
+}
+/** The count, on the side of the HUB that faces the camera. null if it doesn't fit in a small view. */
+function hubCount(side, big, clock) {
+  const spot = [...HUBS[side].middle, 0.66], way = [0, 1].map(k => P.place[k] - spot[k]), k = Math.abs(way[1]) > Math.abs(way[0]) ? 1 : 0;
+  spot[k] += Math.sign(way[k]) * HALF;
+  const c = show(spot), size = big ? clamp(32 * look.size, small() ? 11 : 16, 36) : clamp(19 * look.size, 9, 22);
+  if (!c || (!big && (c[0] < pane[0] + 1.6 * size || c[0] > pane[2] - 1.6 * size))) return null;
+  return plate([[`${goalsUntil(side, clock)}`, size]], c, ink["plate-" + side]);
+}
+/**
+ * Circle a ball at its current position, allowing for the row that saw it being captured a little later. Returns
+ * its position on the field and on the canvas.
+ */
+function circle(s, colour, width) {
+  const first = show(at(s, now)); if (!first) return null;
+  const p = at(s, clamp(now + late(first[1]), s.start, s.stop)), c = show(p); if (!c) return null;
+  ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.beginPath(); ctx.arc(c[0], c[1], BALL * c[2] + 2, 0, 7); ctx.stroke();
+  return [p, c];
+}
+/** Path of a ball over a stretch of time. Nothing here hides anything else, so there's no sorting by distance. */
+function trace(s, from, to, colour, strength) { const items = []; trail(s, from, to, items, colour, strength); for (const [, paint] of items) paint(); }
+function whole(s) { trace(s, s.start, s.stop, ink["on-pick"], () => 1); return now >= s.start && now <= s.stop ? circle(s, ink["on-pick"], 3) : null; }
+/**
+ * Project the 3D result back onto the video with the real parameters of the three cameras. If it is right, each
+ * circle fits exactly around the ball in the picture.
+ * It draws the moment of the frame the video is showing. The views are not captured together, so each one uses
+ * its own time for the balls, but all use the main view's time for the counts so that they agree.
+ */
+function drawOver() {
+  ctx.clearRect(0, 0, wide, high); if (frame < 0) return;
+  const kept = now;
+  // main view last: clicks are looked up in it afterwards
+  for (const view of ["left", "right", "main"]) {
+    now = TIMES[view][frame]; const camera = lensAt(view, now); if (!camera) continue;
+    aimThrough(camera); const paintPlates = within(view, () => paintOver(view, TIMES.main[frame]), true); within(view, paintPlates);
+  }
+  now = kept;
+}
+/**
+ * Everything in one view except the badges; returns a function that draws those. clock is the time up to which
+ * goals are counted.
+ * A ball that this view should have seen but never did is left out: its position isn't accurate enough, and it
+ * would look like an extra ball.
+ */
+function paintOver(name, clock) {
+  const big = name === "main", balls = SHOTS.filter(s => shown(s) && s !== picked && !s.unseen?.includes(name));
+  const flying = balls.filter(s => now >= s.start && now <= s.stop), hold = keep ? 4 : 0.42;
+  for (const side of ["blue", "red"]) { realHub(side); flash(side, "#ffffff", 1.2); }
+  for (const s of flying) if (s.kind === "hub" && s.goal >= 0.5) { ctx.globalAlpha = 0.45; stroke(Array.from({ length: s.path.length / 3 }, (_, k) => metres(s.path.slice(3 * k, 3 * k + 3))), tone(s)); ctx.globalAlpha = 1; }
+  for (const s of balls) if (s.start <= now && s.stop >= now - hold) trace(s, Math.max(s.start, now - hold), Math.min(s.stop, now), tone(s), t => clamp(1 - (now - t) / hold, 0, 1) * 0.95);
+  for (const s of flying) circle(s, tone(s), big ? 2 : 1.4);
+  // above: drawn last, so other badges don't cover it
+  const counts = ["blue", "red"].map(side => hubCount(side, big, clock)).filter(Boolean), above = [...counts];
+  const badges = [...ROBOTS.map(r => realRobot(r, big, clock)), ...["blue", "red"].map(side => realHand(side, big, clock))].filter(Boolean);
+  // The brackets of the stone frame are in boxes as strips 8 pixels high; badges don't have to avoid them.
+  const captions = FILM.boxes.filter(([, top, , bottom]) => bottom - top > 20).map(([a, b, c, d]) => ({ x: look.x + (a + c) / 2 * look.size, y: look.y + (b + d) / 2 * look.size, w: (c - a) * look.size, h: (d - b) * look.size }));
+  const hit = picked && whole(picked);
+  if (hit && big) {
+    const [p, c] = hit, below = [p[0], p[1], 0], foot = show(below); stroke([p, below], ink["on-pick"], 1.2, [4, 4]);
+    if (foot) { ctx.strokeStyle = ink["on-pick"]; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.ellipse(foot[0], foot[1], 0.16 * foot[2], 0.07 * foot[2], 0, 0, 7); ctx.stroke(); }
+    above.push(plate([[`Height ${p[2].toFixed(2)} m`, 13]], [c[0] + (c[0] < wide * 0.7 ? 70 : -70), c[1]], "#1b1b1b"));
+  }
+  return () => { hang(badges, [...counts, ...captions], name); above.forEach(paintPlate); };
+}
+const ROUND = Array.from({ length: 24 }, (_, k) => [Math.cos(k * Math.PI / 12), Math.sin(k * Math.PI / 12)]), BODY = 0.43, DECK = 0.3;
+const ring = (x, y, r, z) => ROUND.map(([c, s]) => [x + r * c, y + r * s, z]);
+/**
+ * We don't know which way a robot faces, so it is drawn round. When no camera sees it, it is faint and dashed,
+ * and the outer ring is where it may be.
+ */
+function robot(r, items) {
+  const { x, y, loose, sure } = stand(r, now), middle = local([x, y, DECK / 2]); if (middle[2] < NEAR) return;
+  const colour = ink[r.side], strength = only && only !== r.team ? 0.28 : 1, busy = r.firing.some(([a, b]) => now >= a && now <= b), tail = only === r.team ? 8 : 2, way = [];
+  for (let t = Math.max(now - tail, 0); t < now; t += DATA.robot_step) { const p = stand(r, t); way.push([p.x, p.y, 0.01]); }
+  ctx.globalAlpha = 0.5 * strength; if (way.length) stroke([...way, [x, y, 0.01]], colour, 2);
+  if (loose) { ctx.globalAlpha = 0.55 * strength; stroke([...ring(x, y, BODY + loose, 0.01), [x + BODY + loose, y, 0.01]], colour, 1.2, [3, 5]); }
+  ctx.globalAlpha = 1;
+  items.push([middle[2], () => {
+    const low = ring(x, y, BODY, 0.03), up = ring(x, y, BODY, DECK), solid = loose ? 0.3 : 0.95;
+    for (let k = 0; k < 24; k++) {
+      const [c, s] = ROUND[k], n = (k + 1) % 24; if (c * (P.place[0] - x) + s * (P.place[1] - y) < 0) continue;
+      ctx.globalAlpha = solid * strength; face([low[k], low[n], up[n], up[k]], colour, loose ? null : colour, 0.8);
+    }
+    ctx.globalAlpha = (loose ? 0.25 : 1) * strength; face(up, ink.panel); ctx.globalAlpha = strength;
+    stroke([...up, up[0]], busy ? ink.pick : colour, busy ? 3.5 : 2, loose ? [5, 4] : undefined);
+    const c = show([x, y, DECK]); if (c) label(sure < 80 ? `${r.team}?` : r.team, c[0], c[1], clamp(0.3 * c[2], 12, 17), loose ? ink.ink2 : ink.ink);
+    ctx.globalAlpha = 1;
+  }]);
+}
+/**
+ * The shooter's position is traced back from the ball. If we know which robot it is, that robot is highlighted;
+ * otherwise a square about the size of a robot is drawn.
+ */
+function shooter(v) {
+  const time = v.time, last = time.length - 1; if (v.human || now < time[0] - 0.4 || now > time[last] + 0.6) return;
+  let k = 0; while (k < last && time[k + 1] < now) k++;
+  if (v.team[k] && ROBOTS.some(r => r.team === v.team[k][0])) return;
+  if (only && (!v.team[k] || v.team[k][0] !== only)) return;
+  const f = k < last ? clamp((now - time[k]) / Math.max(time[k + 1] - time[k], 1e-3), 0, 1) : 0, a = v.path[k], b = v.path[Math.min(k + 1, last)], x = mix(a[0], b[0], f), y = mix(a[1], b[1], f), r = 0.42;
+  ctx.globalAlpha = clamp(Math.min((now - time[0] + 0.4) / 0.3, (time[last] + 0.6 - now) / 0.3), 0, 1);
+  if (k > 0) stroke([...v.path.slice(0, k + 1), [x, y]].map(p => [p[0], p[1], 0.01]), ink[v.alliance], 2);
+  const base = [[x - r, y - r, 0.01], [x + r, y - r, 0.01], [x + r, y + r, 0.01], [x - r, y + r, 0.01]];
+  const strength = ctx.globalAlpha; ctx.globalAlpha = 0.3 * strength; face(base, ink[v.alliance]); ctx.globalAlpha = strength; face(base, null, ink[v.alliance], 2);
+  const c = v.team[k] && show([x, y, 0]); if (c) label(teamText(v.team[k]), c[0], c[1] + 0.75 * c[2] * Math.max(Math.abs(P.ahead[2]), 0.3), 13);
+  ctx.globalAlpha = 1;
+}
+const present = () => CAMERAS.filter(c => now >= c.start - 0.5 && now < c.stop + 0.5);
+function cameras() {
+  for (const c of present()) {
+    const p = show(c.place); if (!p || p[3] < 0.8) continue;
+    const used = picked && picked.views.includes(c.view), colour = used ? ink.pick : ink.ink2;
+    ctx.globalAlpha = used ? 1 : 0.7; for (const corner of c.corners) stroke([c.place, corner], colour); face(c.corners, null, colour, 1.5); ctx.globalAlpha = 1;
+    if (p[0] > -20 && p[0] < wide + 20) label(VIEW[c.view], clamp(p[0], 46, wide - 46), p[1] + 14, 13, used ? ink.ink : ink.ink2);
+  }
+}
+/** The line of sight of each camera that saw the selected ball. The ball's 3D position is where they meet. */
+function sightlines(s) {
+  const t = clamp(now, s.start, s.stop), p = at(s, t), c = show(p); if (!c) return;
+  for (const one of present()) if (s.views.includes(one.view)) stroke([one.place, p], ink.pick, 1.2);
+  const foot = show([p[0], p[1], 0]); stroke([p, [p[0], p[1], 0]], ink.ink2, 1.2, [4, 4]);
+  if (foot) label(`Height ${p[2].toFixed(2)} m`, c[0] + 16, (c[1] + foot[1]) / 2, 13, ink.ink, "left");
+}
+
+// Timeline
+const bars = $("bars"), pen = brush(bars), BINS = Math.ceil(END - BEGIN) + 1, COUNT = { blue: new Array(BINS).fill(0), red: new Array(BINS).fill(0) };
+for (const s of SHOTS) if (s.arrival) { const k = Math.floor(s.arrival.time - BEGIN); if (k >= 0 && k < BINS) COUNT[s.side][k] += s.worth; }
+const PEAK = Math.max(4, ...COUNT.blue, ...COUNT.red), TICK = PEAK > 12 ? 10 : PEAK > 6 ? 5 : 2, PAD = { left: 30, right: 8, top: 20, bottom: 18 };
+let long = 1, tallness = 1, hover = null;
+const timeX = t => PAD.left + (t - BEGIN) / (END - BEGIN) * (long - PAD.left - PAD.right);
+const xTime = x => clamp(BEGIN + (x - PAD.left) / (long - PAD.left - PAD.right) * (END - BEGIN), BEGIN, END);
+function drawBars() {
+  pen.setTransform(dense, 0, 0, dense, 0, 0); pen.clearRect(0, 0, long, tallness);
+  const middle = (PAD.top + tallness - PAD.bottom) / 2, reach = (tallness - PAD.top - PAD.bottom) / 2 - 2, unit = reach / PEAK, room = (long - PAD.left - PAD.right) / (END - BEGIN), thick = clamp(room - 2, 1, 22);
+  pen.font = '12px system-ui,sans-serif'; pen.textBaseline = "middle"; pen.lineWidth = 1;
+  const rule = (x0, y0, x1, y1, colour) => { pen.strokeStyle = colour; pen.beginPath(); pen.moveTo(x0, y0); pen.lineTo(x1, y1); pen.stroke(); };
+  for (const sign of [-1, 1]) { const y = Math.round(middle + sign * TICK * unit) + 0.5; rule(PAD.left, y, long - PAD.right, y, ink.hair); pen.fillStyle = ink.ink2; pen.textAlign = "right"; pen.fillText(TICK, PAD.left - 6, y); }
+  let free = -1;
+  for (const phase of DATA.phases) {
+    const a = timeX(phase.start), b = timeX(phase.stop); rule(Math.round(a) + 0.5, 4, Math.round(a) + 0.5, tallness - PAD.bottom, ink.hair);
+    pen.textAlign = "left"; pen.fillStyle = ink.ink2; const size = pen.measureText(phase.name).width; if (a + 5 > free && size + 8 < b - a) { pen.fillText(phase.name, a + 5, 10); free = a + 5 + size; }
+  }
+  for (const [side, sign] of [["blue", -1], ["red", 1]]) {
+    pen.fillStyle = ink[side];
+    COUNT[side].forEach((n, k) => {
+      if (n < 0.05) return; const x = timeX(BEGIN + k + 0.5) - thick / 2, h = Math.max(n * unit, 1.5), y = sign < 0 ? middle - 1 - h : middle + 1, r = Math.min(4, thick / 2, h);
+      pen.globalAlpha = hover === k ? 1 : 0.88; pen.beginPath(); pen.roundRect(x, y, thick, h, sign < 0 ? [r, r, 0, 0] : [0, 0, r, r]); pen.fill();
+    });
+  }
+  pen.globalAlpha = 1; rule(PAD.left, Math.round(middle) + 0.5, long - PAD.right, Math.round(middle) + 0.5, ink.line);
+  const gap = [5, 10, 20, 30, 60].find(g => g * room > 46) || 60; pen.fillStyle = ink.ink2; pen.textAlign = "center";
+  for (let t = Math.ceil(BEGIN / gap) * gap; t <= END; t += gap) pen.fillText(`${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`, clamp(timeX(t), PAD.left + 12, long - 16), tallness - 8);
+  const x = timeX(now); pen.fillStyle = ink.pick; pen.fillRect(x - 1, 2, 2, tallness - PAD.bottom); pen.beginPath(); pen.moveTo(x - 6, 0); pen.lineTo(x + 6, 0); pen.lineTo(x, 8); pen.fill();
+}
+const phaseAt = t => DATA.phases.find(p => t >= p.start && t < p.stop);
+function tip(t) {
+  const k = clamp(Math.floor(t - BEGIN), 0, BINS - 1), box = $("tip"); hover = k; box.replaceChildren(); box.hidden = false;
+  const phase = phaseAt(t); box.append(make("div", clockText(BEGIN + k) + "–" + clockText(BEGIN + k + 1) + (phase ? `  ${phase.name}` : ""), "dim"));
+  for (const side of ["blue", "red"]) { const row = make("div"), key = make("span", "", "dot"); key.style.background = ink[side]; row.append(key, make("b", COUNT[side][k].toFixed(1) + " scored"), make("span", SIDE[side], "dim")); box.append(row); }
+  box.style.left = clamp(timeX(BEGIN + k + 0.5), 80, long - 80) + "px"; dirty = true;
+}
+
+// Side panel
+function describe() {
+  const box = $("ball"); box.replaceChildren(make("h2", picked ? "Selected ball" : only ? `Team ${only}` : `Click a ball${ROBOTS.length ? " or a robot" : ""} for details`));
+  if (!picked && only) { aboutTeam(box); return; }
+  if (!picked) { box.append(make("p", over ? "Scroll or pinch to zoom, drag to move, double-click to reset. The path of the selected ball is drawn in all three views. Space plays and pauses; the left and right arrow keys move 1 second." : "Drag to rotate, scroll or pinch to zoom, Shift-drag to pan. Space plays and pauses; the left and right arrow keys move 1 second.", "dim small")); return; }
+  const s = picked, list = make("dl"), add = (name, value) => { if (value !== null) list.append(make("dt", name), make("dd", value)); };
+  if (s.kind === "hub") { box.append(make("div", `${Math.round(100 * s.goal)}%`, "big"), make("p", `chance it went into the ${SIDE[s.side]} HUB`, "dim small")); }
+  else box.append(make("p", `Pass toward the ${SIDE[s.side]} side; it ${s.arrival ? "touched" : "did not reach"} the HUB`, "dim"));
+  add("Time", clockText(s.launch ? s.launch.time : s.start));
+  if (s.human >= 0.5) add("Shooter", "Human player"); else if (s.team) add("Shooter", `${s.team[0]} (${Math.round(100 * s.team[1])}% sure)`);
+  if (s.launch) { add("Launch speed", `${s.launch.speed.toFixed(1)} m/s`); add("Launch angle", `${s.launch.elevation.toFixed(0)}°`); add("Distance to HUB", `${s.launch.distance.toFixed(2)} m`); add("Launch", s.launch.seen ? "seen" : "worked out from the flight"); }
+  add("Highest point", `${(Math.max(...s.path.filter((_, i) => i % 3 === 2)) / 100).toFixed(2)} m`);
+  if (s.arrival) { add("Entry angle", `${s.arrival.angle.toFixed(0)}°`); add("From HUB center", `${Math.hypot(...s.arrival.place).toFixed(0)} cm`); add("Landing error", `about ${s.arrival.sigma.toFixed(0)} cm`); }
+  add("Seen by", s.views.map(v => VIEW[v].replace(" camera", "")).join(", "));
+  const go = make("button", "Watch in slow motion"); go.style.marginTop = "12px"; go.onclick = () => { setSpeed(0.25); seek(s.start - 0.15); play(true); };
+  const off = make("button", "Deselect"); off.style.margin = "12px 0 0 6px"; off.onclick = () => pick(null);
+  box.append(list, go, off);
+}
+function aboutTeam(box) {
+  const total = DATA.teams.find(t => t.team === only), list = make("dl"), add = (name, value) => list.append(make("dt", name), make("dd", value));
+  if (total) { add("Scored", total.count); if (total.auto_count !== null) add("Scored in AUTO", total.auto_count); add("Shots", total.shots.toFixed(0)); add("Passes", total.passes.toFixed(0)); }
+  const place = make("dd"); place.id = "place"; if (ROBOTS.some(r => r.team === only)) list.append(make("dt", "Position now"), place);
+  const off = make("button", "Show all teams"); off.style.marginTop = "12px"; off.onclick = () => choose(null); box.append(list, off); whereNow();
+}
+function whereNow() {
+  const place = $("place"), r = place && ROBOTS.find(r => r.team === only); if (!r) return;
+  const { x, y, loose } = stand(r, now), hub = HUBS[r.side].middle, text = loose ? `estimated, may be off by ${loose.toFixed(1)} m` : `${Math.hypot(x - hub[0], y - hub[1]).toFixed(1)} m from its HUB`;
+  if (place.textContent !== text) place.textContent = text;
+}
+function choose(team) {
+  only = team === only ? null : team; for (const b of $("teams").querySelectorAll("button")) b.setAttribute("aria-pressed", b.dataset.team === only);
+  if (picked && !shown(picked)) picked = null; describe(); dirty = true;
+}
+function table() {
+  const box = $("score"); box.append(make("h2", "FUEL scored by period"));
+  if (!DATA.phases.length) { box.append(make("p", "The scoreboard could not be read in this video, so only the totals are shown.", "dim small")); }
+  const grid = make("table"), head = grid.createTHead().insertRow(), body = grid.createTBody();
+  for (const text of ["Period", "Blue", "official", "Red", "official"]) head.append(make("th", text));
+  const cells = (row, { name, count, official, unfinished }) => { row.insertCell().textContent = name; for (const side of ["blue", "red"]) { row.insertCell().textContent = count[side] === undefined ? "–" : count[side]; row.insertCell().textContent = official[side] === undefined ? "–" : (unfinished ? "≥" : "") + official[side]; } };
+  for (const p of DATA.phases) { const row = body.insertRow(); cells(row, p); row.style.cursor = "pointer"; row.onclick = () => seek(p.start); }
+  if (!DATA.phases.length) cells(body.insertRow(), { name: "All", count: { blue: goalsUntil("blue", 1e9), red: goalsUntil("red", 1e9) }, official: {} });
+  const twice = make("p", "", "small"); twice.id = "twice"; box.append(grid, twice);
+  box.append(make("p", "Every ball is looked for twice, going into the HUB and coming out of it. The two are matched one by one to get the chance that it really scored, and the chances are added up and rounded. “–” means the HUB was inactive.", "dim small"));
+  if (DATA.phases.some(p => p.unfinished)) box.append(make("p", "“≥”: the number on screen stops when the timer ends, but balls that come out in the next 3 seconds are still added to the official total.", "dim small"));
+  if (DATA.coverage !== null) box.append(make("p", `${DATA.coverage}% of the scored FUEL was seen by two or more views at once. ${DATA.coverage >= DATA.clear ? "This match was filmed clearly, so the numbers should be more accurate" : `That is under ${DATA.clear}%, so the numbers are less reliable`}.`, "dim small"));
+  if (DATA.video) box.append(make("p", "The count on the HUB runs ahead of the scoreboard: here a ball counts when it drops into the opening, but the scoreboard waits about a second and a half until it comes out of an exit. When many balls go in at once they queue inside the HUB, and the gap gets bigger. The number under each team is what it has scored so far; HP is the human player.", "dim small"));
+  if (DATA.warnings.length) { $("notes").hidden = false; $("notes").append(make("h2", "Notes about this video")); for (const w of DATA.warnings) $("notes").append(make("p", w, "small")); }
+}
+/** How many balls were seen going in and how many coming out in one period. */
+function countedTwice(phase) {
+  if (!phase) return;
+  const one = part => ["blue", "red"].filter(side => side in phase[part]).map(side => `${SIDE[side]} ${phase[part][side].toFixed(1)}`).join(", ");
+  const box = $("twice"), text = `${phase.name}: seen going in: ${one("entered")}; seen coming out: ${one("left")}`; if (box.textContent !== text) box.textContent = text;
+}
+function teams() {
+  if (!DATA.teams.length) return; const box = $("teams"), grid = make("table"), head = grid.createTHead().insertRow(), body = grid.createTBody(), auto = DATA.teams.some(t => t.auto_count !== null);
+  box.hidden = false; for (const text of ["Team", "Scored", ...(auto ? ["AUTO"] : []), "Shots", "Passes"]) head.append(make("th", text));
+  for (const t of [...DATA.teams].sort((a, b) => (a.alliance > b.alliance) - (a.alliance < b.alliance) || (a.team === null) - (b.team === null))) {
+    const row = body.insertRow(), name = row.insertCell(), key = make("span", "", "dot"); key.style.background = `var(--${t.alliance})`;
+    if (t.team === null) name.append(key, t.source === "human" ? "Human player" : "Launch not seen"); else {
+      const one = make("button"); one.append(key, t.team); one.title = `Show only team ${t.team}`; one.dataset.team = t.team; one.setAttribute("aria-pressed", false); one.onclick = () => choose(t.team); name.append(one);
+    }
+    for (const v of [t.count, ...(auto ? [t.auto_count] : []), t.shots, t.passes]) row.insertCell().textContent = v.toFixed(0);
+  }
+  box.append(make("h2", "FUEL scored by team"), grid, make("p", `Click a team number to see only that team. When it isn't clear who shot a ball, it is split between the likely teams.${DATA.phases.length ? " Balls that go into an inactive HUB don't score, so they are not counted here either." : ""}`, "dim small"));
+}
+function pick(s) { picked = s; describe(); dirty = true; }
+
+// stale: just jumped to another time, and that frame isn't on screen yet
+const film = $("film"), exact = "requestVideoFrameCallback" in film; let filmOn = false, beside = false, stale = false;
+function showing(time) { frame = clamp(Math.round(time * FILM.rate), 0, TIMES.main.length - 1); stale = false; dirty = true; }
+if (exact) { const told = (_, one) => { showing(one.mediaTime); film.requestVideoFrameCallback(told); }; film.requestVideoFrameCallback(told); }
+else for (const event of ["loadeddata", "seeked"]) film.addEventListener(event, () => showing(film.currentTime - 0.5 / FILM.rate));
+function seek(t) { now = clamp(t, BEGIN, END); if (filmOn) { film.currentTime = (frameAt(now) + 0.5) / FILM.rate; stale = true; } dirty = true; }
+/** Where the video goes: under the 3D lines (over), next to the field (beside), or nowhere. */
+function screen() {
+  const before = filmOn; filmOn = over || beside; $("reel").hidden = !filmOn; $("app").classList.toggle("over", over); $("app").classList.toggle("filmed", beside && !over);
+  $("filmed").hidden = over || !DATA.video; $("filmed").setAttribute("aria-pressed", beside); film.style.transform = "";
+  view.setAttribute("aria-label", over ? "Broadcast video with the 3D paths drawn over all three views. Scroll to zoom, drag to move, click a ball or a robot for details." : "3D view of the field. Drag to rotate, scroll to zoom, click a ball or a robot for details.");
+  measure(); describe(); if (!filmOn) film.pause(); else if (!before) { seek(now); if (playing) play(true); }
+}
+function setOver(on) { if (over !== on) { over = on; glide = null; screen(); } }
+function play(on) {
+  if (on && now >= END - 0.05) seek(BEGIN); playing = on; $("play").textContent = on ? "Pause" : "Play";
+  if (filmOn) { if (on) { film.playbackRate = speed; film.play().catch(() => {}); } else film.pause(); } dirty = true;
+}
+function setSpeed(v) { speed = v; film.playbackRate = v; for (const b of $("speeds").children) b.setAttribute("aria-pressed", Number(b.dataset.v) === v); }
+let last = performance.now();
+function tick(stamp) {
+  const passed = Math.min((stamp - last) / 1000, 0.1); last = stamp;
+  if (playing) {
+    if (filmOn && film.readyState > 2 && !film.seeking) { if (!exact) showing(film.currentTime - 0.5 / FILM.rate); if (!stale) now = clamp(TIMES.main[frame], BEGIN, END); } else if (!filmOn) now = Math.min(now + passed * speed, END);
+    if (now >= END) play(false); dirty = true;
+  }
+  if (glide) {
+    const k = clamp((stamp - glide.since) / glide.span, 0, 1), s = k * k * (3 - 2 * k), { from, to } = glide;
+    for (const key of ["yaw", "pitch", "far", "fov"]) eye[key] = mix(from[key], to[key], s); eye.target = from.target.map((v, i) => mix(v, to.target[i], s)); if (k === 1) glide = null; dirty = true;
+  }
+  if (dirty) {
+    dirty = false; draw(); drawBars(); whereNow(); $("clock").textContent = clockText(now);
+    bars.setAttribute("aria-valuemin", BEGIN.toFixed(0)); bars.setAttribute("aria-valuemax", END.toFixed(0)); bars.setAttribute("aria-valuenow", now.toFixed(1)); bars.setAttribute("aria-valuetext", clockText(now));
+    const phase = phaseAt(now), rows = $("score").querySelectorAll("tbody tr"); DATA.phases.forEach((p, i) => rows[i].classList.toggle("here", p === phase)); countedTwice(phase || DATA.phases[0]);
+  }
+  requestAnimationFrame(tick);
+}
+
+const held = new Map(); let moved = 0, spread = 0;
+const where = e => { const r = view.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+function pan(dx, dy) { const k = eye.far / P.f; for (let a = 0; a < 3; a++) eye.target[a] += (-dx * P.right[a] + dy * P.up[a]) * k; eye.target = [clamp(eye.target[0], -L, L), clamp(eye.target[1], -W, W), clamp(eye.target[2], 0, 4)]; }
+view.addEventListener("pointerdown", e => { view.setPointerCapture(e.pointerId); held.set(e.pointerId, where(e)); if (held.size === 1) moved = 0; spread = 0; view.classList.add("held"); });
+view.addEventListener("pointermove", e => {
+  const old = held.get(e.pointerId); if (!old) return; const p = where(e), dx = p[0] - old[0], dy = p[1] - old[1]; moved += Math.abs(dx) + Math.abs(dy); held.set(e.pointerId, p);
+  if (moved < 5) return;
+  if (over) {
+    if (held.size > 1) { const [a, b] = [...held.values()], size = Math.hypot(a[0] - b[0], a[1] - b[1]); if (spread) closer(size / spread, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); spread = size; }
+    lay(look.size, look.x + dx / held.size, look.y + dy / held.size); return;
+  }
+  released();
+  if (held.size > 1) { const [a, b] = [...held.values()], size = Math.hypot(a[0] - b[0], a[1] - b[1]); if (spread) eye.far = clamp(eye.far * spread / size, 1.2, 40); spread = size; pan(dx / 2, dy / 2); }
+  else if (e.shiftKey || e.buttons & 6) pan(dx, dy);
+  else { eye.yaw -= dx * 0.006; eye.pitch = clamp(eye.pitch + dy * 0.005, -0.12, 1.56); }
+});
+/** Zoom the broadcast by a factor of times, keeping the point (x, y) in place. */
+function closer(times, x, y) { const size = clamp(look.size * times, fitting(), 8 * fitting()), k = size / look.size; lay(size, x - (x - look.x) * k, y - (y - look.y) * k); }
+view.addEventListener("dblclick", () => { if (over) lay(); });
+function letGo(e) {
+  if (!held.delete(e.pointerId)) return; spread = 0; if (held.size) return; view.classList.remove("held");
+  if (e.type !== "pointerup" || moved >= 5) return;
+  const spot = where(e), ball = nearest(spot), r = ball ? null : touched(spot); if (r) choose(r.team); else pick(ball);
+}
+view.addEventListener("pointerup", letGo); view.addEventListener("pointercancel", letGo); view.addEventListener("contextmenu", e => e.preventDefault());
+view.addEventListener("wheel", e => { e.preventDefault(); if (over) { closer(Math.exp(-clamp(e.deltaY, -160, 160) * 0.0014), ...where(e)); return; } released(); eye.far = clamp(eye.far * Math.exp(clamp(e.deltaY, -160, 160) * 0.0014), 1.2, 40); }, { passive: false });
+/** The ball nearest to the click, or else the nearest path. */
+function nearest([x, y]) {
+  let best = null, least = 1; const hold = keep ? 4 : 0.55;
+  for (const s of SHOTS) {
+    if (s.start > now || s.stop < now - hold || !shown(s)) continue;
+    if (now <= s.stop) { const c = show(at(s, now)); if (c) { const d = Math.hypot(c[0] - x, c[1] - y) / Math.max(24, BALL * c[2] * 1.4); if (d < least) { least = d; best = s; } } }
+    for (let t = Math.max(s.start, keep ? s.start : now - hold); t <= Math.min(s.stop, now); t += 0.025) { const c = show(at(s, t)); if (c) { const d = 0.5 + Math.hypot(c[0] - x, c[1] - y) / 24; if (d < least) { least = d; best = s; } } }
+  }
+  return best;
+}
+/** Which robot was clicked; the one in front if they overlap. */
+function touched([x, y]) {
+  let best = null, depth = 1e9;
+  for (const r of ROBOTS) { const at = stand(r, now), c = show([at.x, at.y, DECK / 2]); if (c && c[3] < depth && Math.hypot(c[0] - x, c[1] - y) < Math.max(20, 1.15 * BODY * c[2])) { best = r; depth = c[3]; } }
+  return best;
+}
+const barX = e => e.clientX - bars.getBoundingClientRect().left;
+bars.addEventListener("pointerdown", e => { bars.setPointerCapture(e.pointerId); seek(xTime(barX(e))); });
+bars.addEventListener("pointermove", e => { const t = xTime(barX(e)); if (e.buttons) seek(t); tip(t); });
+bars.addEventListener("pointerleave", () => { hover = null; $("tip").hidden = true; dirty = true; });
+addEventListener("keydown", e => {
+  if (e.target.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
+  const step = { ArrowLeft: -1, ArrowRight: 1, ",": -1 / 60, ".": 1 / 60 }[e.key];
+  if (step) seek(now + step); else if (e.key === " ") play(!playing); else if (e.key === "Escape") { if (picked) pick(null); else if (only) choose(null); } else if (e.key >= "1" && e.key <= String(SPOTS.length)) goTo(Number(e.key) - 1); else return;
+  e.preventDefault();
+});
+$("play").onclick = () => play(!playing);
+$("long").onclick = () => { keep = !keep; $("long").setAttribute("aria-pressed", keep); dirty = true; };
+$("theme").onclick = () => { const light = document.documentElement.dataset.theme !== "light"; document.documentElement.dataset.theme = light ? "light" : "dark"; $("theme").textContent = light ? "Dark" : "Light"; readInk(); dirty = true; };
+SPOTS.forEach(([name], k) => { const b = make("button", name); b.setAttribute("aria-pressed", false); b.onclick = () => goTo(k); $("spots").append(b); });
+for (const v of [0.25, 0.5, 1, 2]) { const b = make("button", `${v}×`); b.dataset.v = v; b.onclick = () => setSpeed(v); $("speeds").append(b); }
+if (DATA.video) {
+  film.src = DATA.video; $("filmed").onclick = () => { beside = !beside; screen(); };
+  // the video was moved away: only the 3D field is left
+  film.addEventListener("error", () => {
+    beside = false; if (!SPOTS[0][1]) $("spots").firstChild.disabled = true; if (over) goTo(1); else screen(); $("filmed").disabled = true; $("filmed").textContent = "Video not found";
+  });
+}
+function measure() {
+  dense = Math.min(devicePixelRatio || 1, 2);
+  const size = canvas => { const w = canvas.clientWidth || 1, h = canvas.clientHeight || 1; canvas.width = Math.round(w * dense); canvas.height = Math.round(h * dense); return [w, h]; };
+  [wide, high] = size(view); [long, tallness] = size(bars); if (over) lay(); dirty = true;
+}
+const watcher = new ResizeObserver(measure); watcher.observe($("stage")); watcher.observe($("line")); measure();
+
+document.title = `${DATA.title} – 3D replay`; $("name").textContent = DATA.title;
+readInk(); table(); teams(); describe(); setSpeed(1); Object.assign(eye, SPOTS.find(([name]) => name === "Field")[1]()); goTo(0); glide = null; requestAnimationFrame(tick);
+</script>
+</body>
+</html>

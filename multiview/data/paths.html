@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AUTO paths</title>
+<style>
+:root { --ink: #191919; --soft: #666666; --hair: #d9d9d6; --press: #eeeeec; --focus: #257de0; color-scheme: light; }
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 18px 22px 30px; background: #ffffff; color: var(--ink);
+  font: 15px/1.5 system-ui, sans-serif;
+}
+main { max-width: 1480px; margin: 0 auto; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; }
+h1 { font-size: 25px; font-weight: 700; margin: 0; }
+#name { color: var(--soft); font-size: 17px; overflow-wrap: anywhere; }
+#tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; margin: 12px 0 10px; }
+.set { display: flex; align-items: center; gap: 8px; min-width: 0; }
+label, output, button { white-space: nowrap; }
+button { font: inherit; font-size: 14px; color: inherit; background: transparent; border: 1px solid var(--hair); border-radius: 6px; min-height: 34px; padding: 4px 12px; cursor: pointer; }
+button:hover { background: var(--press); }
+button[aria-pressed="true"] { background: var(--press); border-color: #9b9b98; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+input[type="range"] { width: 170px; flex: 0 1 auto; min-width: 60px; accent-color: var(--focus); }
+output { font-variant-numeric: tabular-nums; min-width: 2.4em; }
+#clock { min-width: 4em; }
+#play { min-width: 62px; }
+canvas { display: block; width: 100%; }
+#cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 16px 22px; margin-top: 16px; }
+.card { display: block; width: 100%; padding: 6px 8px 8px; text-align: left; border-color: transparent; }
+.card[aria-pressed="true"] { background: transparent; border-color: transparent; }
+.card:hover { border-color: var(--hair); }
+.card[aria-pressed="false"] { opacity: .38; }
+.card div { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.card b { font-size: 19px; }
+.card span { color: var(--soft); }
+[hidden] { display: none !important; }
+@media (min-width: 1000px) {
+  .tall #views { display: grid; grid-template-columns: 2fr 3fr; gap: 24px; }
+  .tall #cards { grid-template-columns: repeat(3, 1fr); align-content: start; margin-top: 0; }
+}
+@media (max-width: 700px) { body { padding: 12px 12px 24px; } button { min-height: 40px; } }
+@media print { #tools { display: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>AUTO paths</h1><span id="name"></span></header>
+  <div id="tools">
+    <div class="set" role="group" aria-label="Angle">
+      <label for="angle">Angle</label>
+      <output id="degrees" for="angle"></output>
+      <button id="left" aria-label="Turn 90 degrees left">↺ 90°</button>
+      <input type="range" id="angle" min="0" max="359" step="1">
+      <button id="right" aria-label="Turn 90 degrees right">↻ 90°</button>
+    </div>
+    <div class="set" role="group" aria-label="Playback">
+      <button id="play">Play</button>
+      <input type="range" id="time" min="0" step="any" aria-label="Time">
+      <output id="clock" for="time"></output>
+    </div>
+    <div class="set" id="sides" role="group" aria-label="Which robots to show"></div>
+    <button id="save">Save image</button>
+  </div>
+  <div id="views">
+    <canvas id="map"></canvas>
+    <div id="cards"></div>
+  </div>
+  <p id="none" hidden>There are no paths to draw: the video has no AUTO, or it was analyzed without telling the teams apart.</p>
+</main>
+<script>
+"use strict";
+const DATA = /*DATA*/null;
+
+const $ = id => document.getElementById(id);
+const clamp = (v, low, high) => Math.min(high, Math.max(low, v));
+const metres = list => list.map(v => v / 1000);
+const make = (tag, text) => { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; return e; };
+const FONT = 'system-ui,sans-serif', INK = "#191919", SOFT = "#666666";
+const SIDE = { blue: "#257de0", red: "#ec4647" }, TINT = { blue: "#dbe8fb", red: "#fbdedd" }, SHOT = "#ffd21f";
+const HUE = { blue: ["#12307a", "#2f7de1", "#1fb5c9"], red: ["#8f1d1d", "#e5383b", "#f58a3c"] };
+// small maps: the path gets darker from start to end
+const FADE = { blue: [[169, 200, 244], [18, 48, 122]], red: [[247, 179, 166], [143, 29, 29]] };
+
+// Data, in meters and seconds
+const F = DATA.field, L = F.length / 2000, W = F.width / 2000;
+const BOXES = F.boxes.map(one => ({ ...one, box: metres(one.box) }));
+const OPENINGS = Object.entries(F.openings).map(([side, points]) => [side, points.map(metres)]);
+const HP = BOXES.filter(one => one.name === "OUTPOST").map(({ side, box }) => [side, [Math.sign(box[0]) * (L + 0.42), (box[1] + box[3]) / 2]]);
+const ROBOTS = ["blue", "red"].flatMap(side => DATA.robots.filter(r => r.side === side).map((r, i) => ({
+  ...r, hue: HUE[side][i % 3], path: Array.from({ length: r.path.length / 2 }, (_, k) => metres(r.path.slice(2 * k, 2 * k + 2))) })));
+for (const r of ROBOTS) r.along = travelled(r.path);
+const NAME = DATA.title.replace(/\.[^.]+$/, ""), ABOUT = DATA.missing.length ? `${NAME} (not seen: ${DATA.missing.join(", ")})` : NAME;
+/** Index of the path point t seconds after AUTO begins. */
+const index = (r, t) => clamp(Math.round((t + DATA.lead) / DATA.step), 0, r.path.length - 1);
+const score = r => `${r.goals} scored, drove ${Math.round(r.walked)} m`;
+
+const KEY = "auto-paths-angle";
+let angle = DATA.turn, now = DATA.seconds, playing = 0, last = 0, shown = new Set(ROBOTS);
+try { angle = Number(localStorage.getItem(KEY) ?? DATA.turn); } catch { /* some browsers don't let local pages store anything */ }
+
+/** 0 degrees has blue on the left; larger angles turn clockwise. */
+function turned([x, y]) { const a = angle * Math.PI / 180, c = Math.cos(a), s = Math.sin(a); return [-c * x - s * y, c * y - s * x]; }
+/** Width and height of the turned field. big: the large map, which also needs room for HP outside the walls. */
+function extent(big) {
+  const wall = [[L, W], [L, -W]].map(turned), out = big ? HP.map(([, p]) => turned(p)) : [];
+  return [0, 1].map(k => 2 * Math.max(...wall.map(p => Math.abs(p[k]) + 0.1), ...out.map(p => Math.abs(p[k]) + 0.46)));
+}
+/** Fit the field into the middle of box. k is pixels per meter, and at() maps a field point onto the canvas. */
+function placing(box, big) {
+  const [wide, high] = extent(big), k = Math.min(box.w / wide, box.h / high), x = box.x + box.w / 2, y = box.y + box.h / 2;
+  return { k, at: p => { const [a, b] = turned(p); return [x + k * a, y + k * b]; } };
+}
+
+function outline(c, points) { c.beginPath(); points.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); }
+function stroke(c, colour, width, dash = [], offset = 0) { c.strokeStyle = colour; c.lineWidth = width; c.setLineDash(dash); c.lineDashOffset = offset; c.stroke(); c.setLineDash([]); }
+function line(c, points, colour, width, dash, offset) { outline(c, points); c.lineCap = c.lineJoin = "round"; stroke(c, colour, width, dash, offset); }
+function area(c, points, fill, edge, width = 1, dash) {
+  outline(c, points); c.closePath();
+  if (fill) { c.fillStyle = fill; c.fill(); }
+  if (edge) { c.lineCap = "butt"; c.lineJoin = "miter"; stroke(c, edge, width, dash); }
+}
+function disc(c, [x, y], radius, fill, edge, width, dash) {
+  c.beginPath(); c.arc(x, y, radius, 0, 2 * Math.PI); c.fillStyle = fill; c.fill();
+  if (edge) { c.lineCap = "butt"; stroke(c, edge, width, dash); }
+}
+function block(c, [x, y], half, fill, width) {
+  c.fillStyle = "#ffffff"; c.fillRect(x - half - width, y - half - width, 2 * (half + width), 2 * (half + width));
+  c.fillStyle = fill; c.fillRect(x - half, y - half, 2 * half, 2 * half);
+}
+function write(c, text, [x, y], size, colour, { align = "center", weight = 600, halo = 0, tilt = 0 } = {}) {
+  c.save(); c.translate(x, y); c.rotate(tilt); c.font = `${weight} ${size}px ${FONT}`; c.textAlign = align; c.textBaseline = "middle"; c.lineJoin = "round";
+  if (halo) { c.lineWidth = halo; c.strokeStyle = "#ffffff"; c.strokeText(text, 0, 0); }
+  c.fillStyle = colour; c.fillText(text, 0, 0); c.restore();
+}
+function textWidth(c, text, size, weight) { c.font = `${weight} ${size}px ${FONT}`; return c.measureText(text).width; }
+
+const corners = ([x0, y0, x1, y1]) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+function ground(c, { k, at }, big) {
+  const thin = Math.max(0.014 * k, 0.8), thick = Math.max(0.034 * k, 1.4), wall = corners([-L, -W, L, W]).map(at);
+  area(c, wall, "#f4f4f2"); line(c, [[0, -W], [0, W]].map(at), "#c9c9c9", thick);
+  for (const { side, name, box } of BOXES) {
+    const points = corners(box).map(at), colour = SIDE[side];
+    if (name === "ZONE") { c.globalAlpha = 0.45; area(c, points, TINT[side]); c.globalAlpha = 1; }
+    else if (name === "TRENCH") area(c, points, null, colour, thin, [5 * thin, 3.5 * thin]);
+    else area(c, points, { BUMP: TINT[side], OUTPOST: colour }[name] ?? "#ffffff", colour, name === "HUB" ? thick : thin);
+  }
+  for (const [side, points] of OPENINGS) area(c, points.map(at), null, SIDE[side], 1.5 * thin);
+  area(c, wall, null, "#8d8d8d", thick);
+  if (!big) return;
+  c.globalAlpha = 0.75;
+  if (k > 45) for (const { side, name, box: [x0, y0, x1, y1] } of BOXES) {
+    if (name === "ZONE" || name === "OUTPOST") continue;
+    // The DEPOT is narrow, so its name runs along the long side and must not be upside down (it only turns -90
+    // to 90 degrees). The other names fit and are always upright.
+    const tilt = name === "DEPOT" ? (angle % 180 - 90) * Math.PI / 180 : 0;
+    write(c, name, at([(x0 + x1) / 2, (y0 + y1) / 2]), 0.17 * k, SIDE[side], { weight: 400, tilt });
+  }
+  c.globalAlpha = 1;
+  for (const [side, p] of HP) write(c, "HP", at(p), clamp(0.27 * k, 11, 40), SIDE[side], { weight: 700 });
+}
+
+/**
+ * Split the path between points from and to into runs where the position is known and runs where it isn't (not
+ * seen, or too uncertain). Each run is [its points, known or not, index of its first point].
+ */
+function* runs(r, from = 0, to = r.path.length - 1) {
+  for (let i = from, j; i < to; i = j) {
+    for (j = i + 1; j < to && r.known[j] === r.known[i]; j++);
+    yield [r.path.slice(i, j + 1), r.known[i], i];
+  }
+}
+/** Meters driven up to each point. */
+function travelled(path) { let sum = 0; return path.map((p, i) => i ? sum += Math.hypot(p[0] - path[i - 1][0], p[1] - path[i - 1][1]) : 0); }
+/**
+ * One robot's path, dashed where the position is uncertain. The small maps draw it in short pieces of changing
+ * color, so the dashes continue from the distance already driven, or a slow robot's path would look solid.
+ */
+function trail(c, { k, at }, r, width, colour, from, to) {
+  for (const [points, known, first] of runs(r, from, to)) line(c, points.map(at), colour, width, known ? [] : [0.9 * width, 2.4 * width], k * r.along[first]);
+}
+/** White edge under the paths, so they stay apart where they cross. */
+function under(c, at, r, width) {
+  c.globalAlpha = 0.8;
+  for (const [points, known] of runs(r)) if (known) line(c, points.map(at), "#ffffff", width);
+  c.globalAlpha = 1;
+}
+/** The start is a hollow circle, dashed if the robot was not seen setting off. */
+function origin(c, { k, at }, r, radius, colour, width) {
+  disc(c, at(r.path[0]), radius * k, "#ffffff", colour, width * k, r.start ? [] : [0.09 * k, 0.07 * k]);
+}
+
+/** An arrow every 2.5 seconds shows the direction, except while the robot stands still. */
+function arrows(c, { k, at }, r, stop) {
+  for (let t = 1.25; t < DATA.seconds && index(r, t) <= stop; t += 2.5) {
+    const i = index(r, t), a = r.path[Math.max(i - 5, 0)], b = r.path[Math.min(i + 5, r.path.length - 1)];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 0.35) continue;
+    const [x0, y0] = at(a), [x1, y1] = at(b), [x, y] = at(r.path[i]), far = Math.hypot(x1 - x0, y1 - y0);
+    const dx = (x1 - x0) / far * 0.13 * k, dy = (y1 - y0) / far * 0.13 * k;
+    area(c, [[x + dx, y + dy], [x - 0.8 * dx - 0.75 * dy, y - 0.8 * dy + 0.75 * dx], [x - 0.8 * dx + 0.75 * dy, y - 0.8 * dy - 0.75 * dx]], r.hue);
+  }
+}
+
+/**
+ * Pick one of spots for a label: not outside box, and if possible not on top of the points in ways or the things
+ * in taken (center and half width, half height). The chosen spot is added to taken.
+ */
+function settle(box, taken, ways, spots, wide, high) {
+  const cost = ([x, y]) => 200 * taken.filter(([tx, ty, tw, th]) => Math.abs(x - tx) < wide + tw && Math.abs(y - ty) < high + th).length
+    + ways.filter(([wx, wy]) => Math.abs(x - wx) < wide && Math.abs(y - wy) < high).length
+    + (x - wide < box.x || x + wide > box.x + box.w || y - high < box.y || y + high > box.y + box.h ? 1000 : 0);
+  const [, best] = spots.map((p, i) => [cost(p) + 0.5 * i, p]).reduce((a, b) => b[0] < a[0] ? b : a);
+  taken.push([...best, wide, high]); return best;
+}
+const sampled = (r, at) => r.path.filter((_, i) => i % 4 === 0).map(at);
+
+const AROUND = [[0, -1], [0, 1], [1, 0], [-1, 0], [0.9, -0.9], [-0.9, -0.9], [0.9, 0.9], [-0.9, 0.9]];
+function names(c, box, { k, at }, robots, size) {
+  const ways = robots.flatMap(r => sampled(r, at)), mark = 0.17 * k;
+  const taken = robots.flatMap(r => [r.path[0], r.path[r.path.length - 1]].map(p => [...at(p), mark, mark]));
+  for (const r of robots) {
+    const [x, y] = at(r.path[0]), wide = textWidth(c, r.team, size, 700) / 2 + 2, high = 0.6 * size;
+    const spots = AROUND.map(([dx, dy]) => [x + dx * (wide + mark + 3), y + dy * (high + mark + 2)]);
+    write(c, r.team, settle(box, taken, ways, spots, wide, high), size, r.hue, { weight: 700, halo: 0.28 * size });
+  }
+}
+
+/**
+ * The large map, with every selected robot. During playback the part already driven is darker, and each robot is
+ * drawn where it is at that moment.
+ */
+function whole(c, box) {
+  const place = placing(box, true), { k, at } = place, robots = ROBOTS.filter(r => shown.has(r)), moving = now < DATA.seconds, size = clamp(0.33 * k, 13, 44);
+  ground(c, place, true);
+  for (const r of robots) under(c, at, r, 0.1 * k);
+  for (const r of robots) {
+    const here = moving ? index(r, now) : r.path.length - 1;
+    if (moving) { c.globalAlpha = 0.25; trail(c, place, r, 0.052 * k, r.hue); c.globalAlpha = 1; }
+    trail(c, place, r, 0.052 * k, r.hue, 0, here); arrows(c, place, r, here);
+  }
+  for (const r of robots) { origin(c, place, r, 0.14, r.hue, 0.05); if (!moving) block(c, at(r.path[r.path.length - 1]), 0.11 * k, r.hue, 0.025 * k); }
+  if (!moving) { names(c, box, place, robots, size); return; }
+  for (const r of robots) {
+    const here = index(r, now), [x, y] = at(r.path[here]);
+    if (r.shots.some(i => Math.abs(i - here) < 4)) disc(c, [x, y], 0.62 * k, SHOT);
+    block(c, [x, y], 0.32 * k, r.hue, 0.04 * k); write(c, r.team, [x, y - 0.42 * k - 0.6 * size], size, r.hue, { weight: 700, halo: 0.28 * size });
+  }
+}
+
+/**
+ * Where the robot is every 5 seconds: position p, and times, the seconds when it was there. Staying in one place
+ * or coming back to it is one entry. If the start only has time 0, coming back there is a new one.
+ */
+function stops(r) {
+  const found = [];
+  for (let t = 0; t <= DATA.seconds + 0.5; t += 5) {
+    const p = r.path[t ? index(r, t) : 0], near = one => Math.hypot(p[0] - one.p[0], p[1] - one.p[1]) < 0.4;
+    const same = [...found.slice(-1), ...found.filter(one => one.times.length > 1 || one.times[0])].find(near);
+    same ? same.times.push(t) : found.push({ p, times: [t] });
+  }
+  return found;
+}
+/** The small map of one robot: light to dark from start to end, seconds in circles, yellow where it was shooting. */
+function single(c, box, r) {
+  const place = placing(box, false), { k, at } = place, end = r.path.length - 1, size = Math.max(0.4 * k, 10);
+  const shade = part => `rgb(${FADE[r.side][0].map((v, i) => Math.round(v + (FADE[r.side][1][i] - v) * clamp(part, 0, 1))).join(",")})`;
+  ground(c, place, false);
+  for (const i of r.shots) disc(c, at(r.path[i]), 0.44 * k, SHOT);
+  under(c, at, r, 0.22 * k);
+  for (let i = 0; i < end; i += 4) trail(c, place, r, 0.12 * k, shade(i / end), i, Math.min(i + 4, end));
+  origin(c, place, r, 0.22, shade(0.15), 0.08); block(c, at(r.path[end]), 0.18 * k, shade(1), 0.04 * k);
+  const [ex, ey] = at(r.path[end]), taken = [at(r.path[0]), [ex, ey]].map(p => [...p, 0.24 * k, 0.24 * k]), radius = 0.85 * size, found = stops(r);
+  for (const { p, times: [t] } of found.filter(one => one.times.length === 1)) {
+    // the start and the end have their own marks
+    if (!t || t > DATA.seconds - 1) continue;
+    const [x, y] = at(p), far = Math.hypot(x - ex, y - ey), off = 0.2 * k + radius;
+    // don't cover the end: push nearby circles outward, put overlapping ones right below it
+    let spot = [x, y];
+    if (far < off) spot = far > 0.1 * k ? [ex + (x - ex) / far * off, ey + (y - ey) / far * off] : [ex, ey + off];
+    disc(c, spot, radius, "#ffffff", shade(t / DATA.seconds), Math.max(0.05 * k, 1.2)); write(c, String(t), spot, size, INK, { weight: 400 });
+    taken.push([...spot, radius, radius]);
+  }
+  for (const { p, times } of found.filter(one => one.times.length > 1)) {
+    const first = times[0], last = times[times.length - 1], text = times.length === (last - first) / 5 + 1 ? `${first}–${last}` : times.join(", ");
+    const [x, y] = at(p), wide = (textWidth(c, text, size, 400) + size) / 2, high = 0.8 * size, gap = 0.5 * k;
+    const [mx, my] = settle(box, taken, sampled(r, at), [[x + gap + wide, y], [x - gap - wide, y], [x, y + gap + high], [x, y - gap - high]], wide, high);
+    area(c, corners([mx - wide, my - high, mx + wide, my + high]), "#ffffff", shade(last / DATA.seconds), Math.max(0.045 * k, 1.2));
+    write(c, text, [mx, my], size, INK, { weight: 400 });
+  }
+}
+
+/** The image to save: title, large map, and the selected robots below it (wide field) or beside it (tall field). */
+function poster() {
+  const robots = ROBOTS.filter(r => shown.has(r)), [wide, high] = extent(true), [w, h] = extent(false), edge = 50, gap = 36, top = 112, head = 56;
+  const flat = high < 0.75 * wide, main = { x: edge, y: top, w: flat ? 2200 : 1700 * wide / high, h: flat ? 2200 * high / wide : 1700 };
+  const [cw, x0, y0] = flat ? [(main.w - 2 * gap) / 3, edge, main.y + main.h + gap] : [(main.h - gap - 2 * head) / 2 * w / h, main.x + main.w + gap, top];
+  const ch = cw * h / w, picture = make("canvas"), c = picture.getContext("2d");
+  picture.width = Math.max(main.x + main.w, x0 + Math.min(robots.length, 3) * (cw + gap) - gap) + edge;
+  picture.height = Math.max(main.y + main.h, y0 + Math.ceil(robots.length / 3) * (head + ch + gap) - gap) + edge;
+  c.fillStyle = "#ffffff"; c.fillRect(0, 0, picture.width, picture.height);
+  write(c, "AUTO paths", [edge, 62], 46, INK, { align: "left", weight: 700 });
+  write(c, ABOUT, [edge + textWidth(c, "AUTO paths", 46, 700) + 26, 65], 32, SOFT, { align: "left", weight: 400 });
+  whole(c, main);
+  robots.forEach((r, i) => {
+    const x = x0 + i % 3 * (cw + gap), y = y0 + Math.floor(i / 3) * (head + ch + gap);
+    write(c, r.team, [x, y + 26], 40, SIDE[r.side], { align: "left", weight: 700 });
+    write(c, score(r), [x + cw, y + 28], cw < 480 ? 20 : 25, SOFT, { align: "right", weight: 400 });
+    single(c, { x, y: y + head, w: cw, h: ch }, r);
+  });
+  return picture;
+}
+
+function paint(canvas, [wide, high], most, draw) {
+  const dense = window.devicePixelRatio || 1, w = canvas.clientWidth, h = Math.min(w * high / wide, most);
+  canvas.style.height = `${h}px`; canvas.width = Math.round(w * dense); canvas.height = Math.round(h * dense);
+  const c = canvas.getContext("2d"); c.scale(dense, dense); draw(c, { x: 0, y: 0, w, h });
+}
+const room = () => Math.max(innerHeight - 150, 400);
+function refresh() {
+  paint($("map"), extent(true), room(), whole);
+  $("time").value = now; $("clock").textContent = `${now.toFixed(1)} s`; $("play").textContent = playing ? "Pause" : "Play";
+}
+const cards = ROBOTS.map(r => {
+  const card = make("button"), head = make("div"), name = make("b", r.team), canvas = make("canvas");
+  card.className = "card"; name.style.color = SIDE[r.side]; head.append(name, make("span", score(r))); card.append(head, canvas); $("cards").append(card);
+  // With all robots shown, clicking one shows only that one. After that, clicking another adds it and clicking a
+  // shown one removes it; removing the last one brings them all back.
+  card.onclick = () => {
+    if (shown.size === ROBOTS.length) shown = new Set([r]); else if (!shown.delete(r)) shown.add(r);
+    if (!shown.size) shown = new Set(ROBOTS);
+    chosen();
+  };
+  return { r, card, canvas };
+});
+const SIDES = [["All", () => true], ["Blue", r => r.side === "blue"], ["Red", r => r.side === "red"]].map(([text, mine]) => {
+  const button = make("button", text), set = ROBOTS.filter(mine);
+  button.onclick = () => { shown = new Set(set); chosen(); }; $("sides").append(button);
+  return { button, set };
+});
+function chosen() {
+  for (const { r, card } of cards) card.setAttribute("aria-pressed", shown.has(r));
+  for (const { button, set } of SIDES) button.setAttribute("aria-pressed", set.length === shown.size && set.every(r => shown.has(r)));
+  refresh();
+}
+/**
+ * When the field is tall and the window wide enough, the large map goes on the left and the small ones on the
+ * right, so everything fits without scrolling.
+ */
+function redraw() {
+  const [wide, high] = extent(false); document.body.classList.toggle("tall", high > wide); refresh();
+  const beside = getComputedStyle($("views")).display === "grid";
+  for (const { r, canvas } of cards) paint(canvas, [wide, high], beside ? room() / 2 - 58 : 1.15 * canvas.clientWidth, (c, box) => single(c, box, r));
+}
+function turn(to) { angle = (to % 360 + 360) % 360; $("angle").value = angle; $("degrees").textContent = `${angle}°`; redraw(); }
+/** Remember the chosen angle, for other matches too. */
+function choose(to) { turn(to); try { localStorage.setItem(KEY, angle); } catch { /* fine if it can't be stored */ } }
+function tick(moment) {
+  now = Math.min(now + Math.max(moment - last, 0) / 1000, DATA.seconds); last = moment;
+  playing = now < DATA.seconds ? requestAnimationFrame(tick) : 0; refresh();
+}
+function pause() { cancelAnimationFrame(playing); playing = 0; }
+
+$("name").textContent = ABOUT; document.title = `${NAME} AUTO paths`;
+$("time").max = DATA.seconds;
+$("angle").oninput = () => choose(Number($("angle").value));
+$("left").onclick = () => choose((Math.ceil(angle / 90) - 1) * 90);
+$("right").onclick = () => choose((Math.floor(angle / 90) + 1) * 90);
+$("time").oninput = () => { pause(); now = Math.min(Number($("time").value), DATA.seconds); refresh(); };
+$("play").onclick = () => {
+  if (playing) { pause(); refresh(); return; }
+  if (now >= DATA.seconds) now = 0;
+  last = performance.now(); playing = requestAnimationFrame(tick);
+};
+$("save").onclick = () => poster().toBlob(file => {
+  const link = make("a"); link.href = URL.createObjectURL(file); link.download = `${NAME}_AUTO_paths.png`; link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+});
+if (ROBOTS.length) { addEventListener("resize", redraw); chosen(); turn(angle); }
+else { for (const id of ["tools", "views"]) $(id).hidden = true; $("none").hidden = false; }
+</script>
+</body>
+</html>

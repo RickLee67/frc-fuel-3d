@@ -1,0 +1,275 @@
+[
+ {
+  "name": "2026 Daly main A",
+  "view": "main",
+  "mean": [
+   1131.20389,
+   938.55117,
+   443.77388,
+   -0.09455,
+   0.01485
+  ],
+  "sigma": [
+   5.92742,
+   7.03425,
+   2.01922,
+   0.01033,
+   0.00868
+  ],
+  "roll": 0.9518,
+  "exact": true,
+  "kind": "2026 Championship"
+ },
+ {
+  "name": "2026 Daly main B",
+  "view": "main",
+  "mean": [
+   1232.67773,
+   959.56382,
+   595.6802,
+   0.11423,
+   0.32449
+  ],
+  "sigma": [
+   3.09667,
+   1.59979,
+   4.75845,
+   0.00352,
+   0.00854
+  ],
+  "roll": -0.3025,
+  "exact": true,
+  "kind": "2026 Championship"
+ },
+ {
+  "name": "2026 Daly left",
+  "view": "left",
+  "mean": [
+   731.33703,
+   453.82261,
+   845.35876,
+   -0.10579,
+   -0.04372
+  ],
+  "sigma": [
+   4.1634,
+   14.77157,
+   12.54166,
+   0.04601,
+   0.03635
+  ],
+  "roll": 2.0007,
+  "exact": true,
+  "kind": "2026 Championship"
+ },
+ {
+  "name": "2026 Daly right",
+  "view": "right",
+  "mean": [
+   681.37991,
+   1469.11745,
+   797.3975,
+   -0.12029,
+   -0.01359
+  ],
+  "sigma": [
+   2.94357,
+   14.07598,
+   3.22814,
+   0.00613,
+   0.01336
+  ],
+  "roll": 2.0221,
+  "exact": true,
+  "kind": "2026 Championship"
+ },
+ {
+  "name": "2026 Istanbul main",
+  "view": "main",
+  "mean": [
+   1991.17587,
+   958.12562,
+   515.25759,
+   0.31695,
+   -0.06755
+  ],
+  "sigma": [
+   18.20854,
+   5.89711,
+   17.2661,
+   0.0162,
+   0.00702
+  ],
+  "roll": 1.1663,
+  "exact": true,
+  "kind": "2026 Istanbul"
+ },
+ {
+  "name": "2026 Istanbul left",
+  "view": "left",
+  "mean": [
+   1490.74295,
+   485.74595,
+   917.13848,
+   0.73299,
+   0.00176
+  ],
+  "sigma": [
+   18.86088,
+   1.0,
+   7.59794,
+   0.07338,
+   0.01861
+  ],
+  "roll": 2.1828,
+  "exact": true,
+  "kind": "2026 Istanbul"
+ },
+ {
+  "name": "2026 Istanbul right",
+  "view": "right",
+  "mean": [
+   1466.60847,
+   1442.58215,
+   920.77212,
+   0.50672,
+   -0.0393
+  ],
+  "sigma": [
+   18.93479,
+   4.002,
+   8.51135,
+   0.01133,
+   0.002
+  ],
+  "roll": 1.887,
+  "exact": true,
+  "kind": "2026 Istanbul"
+ },
+ {
+  "name": "2026 regular events main",
+  "view": "main",
+  "mean": [
+   1241,
+   950,
+   587,
+   0.105,
+   0.37
+  ],
+  "sigma": [
+   20,
+   28,
+   30,
+   0.035,
+   0.075
+  ],
+  "roll": 0.45,
+  "exact": false,
+  "kind": "2026 regular events"
+ },
+ {
+  "name": "2026 Championship main",
+  "view": "main",
+  "mean": [
+   1190,
+   961,
+   465,
+   -0.095,
+   0.01
+  ],
+  "sigma": [
+   80,
+   22,
+   50,
+   0.02,
+   0.02
+  ],
+  "roll": 0.95,
+  "exact": false,
+  "kind": "2026 Championship"
+ },
+ {
+  "name": "2026 regular events left",
+  "view": "left",
+  "mean": [
+   712,
+   495,
+   989,
+   -0.12,
+   -0.027
+  ],
+  "sigma": [
+   30,
+   32,
+   42,
+   0.03,
+   0.035
+  ],
+  "roll": 1.75,
+  "exact": false,
+  "kind": "2026 regular events"
+ },
+ {
+  "name": "2026 Championship left",
+  "view": "left",
+  "mean": [
+   724,
+   469,
+   864,
+   -0.103,
+   -0.04
+  ],
+  "sigma": [
+   35,
+   45,
+   30,
+   0.03,
+   0.03
+  ],
+  "roll": 1.9,
+  "exact": false,
+  "kind": "2026 Championship"
+ },
+ {
+  "name": "2026 regular events right",
+  "view": "right",
+  "mean": [
+   684,
+   1459,
+   994,
+   -0.122,
+   -0.007
+  ],
+  "sigma": [
+   27,
+   32,
+   38,
+   0.038,
+   0.036
+  ],
+  "roll": 1.85,
+  "exact": false,
+  "kind": "2026 regular events"
+ },
+ {
+  "name": "2026 Championship right",
+  "view": "right",
+  "mean": [
+   694,
+   1465,
+   854,
+   -0.107,
+   -0.02
+  ],
+  "sigma": [
+   25,
+   25,
+   42,
+   0.03,
+   0.045
+  ],
+  "roll": 2.2,
+  "exact": false,
+  "kind": "2026 Championship"
+ }
+]

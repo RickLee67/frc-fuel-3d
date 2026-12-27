@@ -1,0 +1,8 @@
+# These are the exact versions the accuracy numbers in the README were measured with.
+# Newer ones work too, but some numbers can come out slightly different.
+numpy==2.4.3
+scipy==1.17.0
+opencv-python==4.13.0.92
+numba==0.65.1
+onnxruntime==1.24.1
+Pillow==12.1.1
