@@ -77,6 +77,8 @@ What it gets wrong:
 - Balls can go to the wrong team when bumper numbers are hard to read or two robots are close together.
 - If it can't read the team numbers on the scoreboard, it can't name anyone.
 
+Known problem: shot accuracy reads too low in this version. For all robots together it says 61%, but the real number is about 71% (estimated from 140 balls that an AI checked on video). The number of FUEL scored is not affected.
+
 ## How it works
 
 1. **Cameras.** The AprilTags on the field give the position, direction and lens distortion of all three cameras.
