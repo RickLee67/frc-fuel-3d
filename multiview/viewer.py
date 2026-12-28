@@ -15,7 +15,7 @@ import numpy as np
 
 from . import field
 from .camera import FRAME_SIZE, VIEW_RECTS, VIEWS, Camera
-from .events import Shot
+from .events import Arrival, Shot
 from .result import CLEAR, MatchResult
 
 NAME = "replay.html"
@@ -84,9 +84,10 @@ def _robot_step(result: MatchResult) -> float:
 
 def _shot(result: MatchResult, i: int) -> dict:
     shot = result.shots[i]
-    start, path, seen = _path(result, shot)
+    hit = result.hit(i)
+    start, path, seen = _path(result, shot, hit)
     views = {view for k in shot.flights for view in result.found.balls[k].views}
-    side = (shot.arrival or shot.launch).alliance
+    side = (hit or shot.launch).alliance
     one = {"start": _round(start), "path": path, "seen": seen, "side": side,
            "goal": round(float(result.scored[i]), 2), "worth": _round(result.worth[i]),
            "kind": result.target(i), "views": [view for view in VIEWS if view in views],
@@ -97,9 +98,8 @@ def _shot(result: MatchResult, i: int) -> dict:
     if (launch := shot.launch) is not None:
         one["launch"] = {"time": _round(launch.time), "speed": _round(launch.speed), "elevation": round(launch.elevation, 1),
                          "distance": _round(launch.distance), "seen": launch.seen}
-    if (arrival := shot.arrival) is not None:
-        one["arrival"] = {"time": _round(arrival.time), "angle": round(arrival.angle, 1), "sigma": round(100 * arrival.sigma, 1),
-                          "place": _cm(arrival.place[:2])}
+    if hit is not None:
+        one["arrival"] = {"time": _round(hit.time), "angle": round(hit.angle, 1), "sigma": round(100 * hit.sigma, 1), "place": _cm(hit.place[:2])}
     return one
 
 
@@ -123,7 +123,7 @@ def _share(result: MatchResult, shot: int) -> dict[str, float]:
             if team is not None and chance >= 0.01}
 
 
-def _path(result: MatchResult, shot: Shot) -> tuple[float, list[int], list[float]]:
+def _path(result: MatchResult, shot: Shot, hit: Arrival | None) -> tuple[float, list[int], list[float]]:
     """Path of a ball from its launch to the HUB, or to where it was last seen.
 
     Returns the start time, the position every _STEP seconds as one flat list of whole centimeters, and the stretches of
@@ -131,7 +131,7 @@ def _path(result: MatchResult, shot: Shot) -> tuple[float, list[int], list[float
     """
     flights = [result.found.balls[k] for k in shot.flights]
     start = flights[0].start if shot.launch is None else min(shot.launch.time, flights[0].start)
-    stop = flights[-1].end if shot.arrival is None else max(shot.arrival.time, start + _STEP)
+    stop = flights[-1].end if hit is None else max(hit.time, start + _STEP)
     time = start + _STEP * np.arange(int(np.ceil((stop - start) / _STEP)) + 1)
     time[-1] = max(stop, time[-2]) if len(time) > 1 else start
     # Two flights in a row are joined in the middle of the gap where the ball isn't seen.

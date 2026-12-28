@@ -29,9 +29,9 @@ _MINE = 0.5                # mark a shot only if the chance that this team took 
 # Rule G303: a robot starts with its bumpers over the starting line, so its center is about 4.24 m from the
 # center line of the field. Of the 292 robots filmed before AUTO began in 81 matches, 95% were inside _WAITING.
 # A robot first filmed after the start and already outside that range came from the starting line: mostly from
-# 4.24 if it went toward the center line, and from 4.6 if it went toward the wall.
-# Tested on 226 robots whose start was filmed, by pretending it wasn't: half of the estimates are within 0.4 m
-# and 95% within 0.8 m. Drawing them parked where they were first seen would put 95% within 1.4 m instead.
+# 4.24 if it went toward the center line, and from 4.6 if it went toward the wall. Tested on 226 robots whose
+# start was filmed, by pretending it wasn't: half of the estimates are within 0.4 m and 95% within 0.8 m.
+# Drawing them parked where they were first seen would put 95% within 1.4 m instead.
 _WAITING = 3.6, 5.0
 _LINE = 4.24, 4.6
 _SOON = 1.5                # the start can only be worked out for robots seen this soon after AUTO begins (s)

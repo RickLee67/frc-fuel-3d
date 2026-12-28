@@ -25,7 +25,7 @@ from functools import lru_cache
 from itertools import pairwise
 from math import lgamma
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import cv2
 import numpy as np
@@ -41,7 +41,11 @@ if TYPE_CHECKING:
 AUTO, TELEOP = 20, 140
 # Each TELEOP period and how many seconds into TELEOP it starts.
 _TELEOP_PHASES = (("TRANSITION", 0), ("SHIFT1", 10), ("SHIFT2", 35), ("SHIFT3", 60), ("SHIFT4", 85), ("ENDGAME", 110))
-_EVERY = 6                                      # frames between readings
+# frames between readings. The clock is also read on every frame, to see on which frame it changes
+_EVERY = 6
+# a period change is timed from the clock changes this close to it (s). Any that differ from the rough
+# time by more than this (s) were misread, or the video has a cut
+_REACH, _SLIP = 3.2, 0.3
 
 # Where each field is on the screen: x, y, width, height.
 _TIMER, _PERIOD = (900, 60, 118, 58), (904, 132, 26, 30)
@@ -51,21 +55,26 @@ _GLYPH = (16, 24)
 _WIDE = 0.75                                    # approximate width of a digit relative to its height
 _ENOUGH = 0.5                                   # use the side boxes if at least this share of readings have them
 _TRANSIT, _TRANSIT_SPREAD = 1.41, 0.5            # turn to roll out -> score on screen (s, mean, SD); see pairing.py
-_SHOWN = 0.06, 0.12                             # exit -> score on screen (s, mean, SD); 570 cases from 101 matches
+# exit -> score on screen (s, mean, SD). The frame of a period change is known, so this was worked out backward
+# from the official scores of each period in 89 matches: the values that explain them best
+_SHOWN = 0.02, 0.12
 # The broadcast adds the clock on top of the picture, so it is a fraction of a second off from what the cameras
 # film, by a different amount at each event. The HUB lights (lights.py) tell how much.
 _LIT = 0.08                                     # lights show this long after scoring moves to the next period (s)
-_SURE = 0.05                                    # SD from exit to score once that offset is known (s)
+_SURE = 0.035                                   # SD from exit to score once that offset is known (s)
 _LIGHTS, _AGREE = 2, 0.1                        # need at least this many light changes this close to their median (s)
 # After a HUB goes inactive, balls still inside count for 3 more seconds (game manual, section 6.5). On 49 full
-# matches everything from 2.9 to 3.15 s fits equally well, so this is the 3 s from the manual.
-# The screen sometimes takes a little longer to finish adding, so readings wait _LATE longer.
+# matches everything from 2.9 to 3.15 s fits equally well, so this is the 3 s from the manual. The screen
+# sometimes takes a little longer to finish adding, so readings wait _LATE longer.
 _GRACE, _LATE = 3.0, 0.4
-# Read the AUTO total this many seconds after the on-screen clock finishes AUTO, around the time TELEOP starts
-# (about 4.0 s after AUTO, 3.8 to 4.4 s in 57 matches). In 149 matches, 291 of the 298 totals read at this
-# moment equal the AUTO total on the FIRST website and the rest are off by only 1. Stopping at 3 s, only 230 do.
-_AUTO_GRACE = 4.2
-_AUTO_LATE = 0.5                                # but at most this long after TELEOP starts (s)
+# Balls count for AUTO until the moment TELEOP starts, usually this long after AUTO ends (s). The official
+# sensors switch slightly later than the clock on screen (also worked out backward from the official scores)
+_PAUSE, _HANDOVER = 4.0, 0.06
+# The number on screen takes a little longer to catch up, so the AUTO total is read this long after the
+# on-screen clock finishes AUTO, or at most _AUTO_LATE after TELEOP starts (s). Read at this moment, 291 of 298
+# AUTO totals in 149 matches equal the one on the FIRST website and the rest are off by only 1. Read at 3 s,
+# only 230 do
+_AUTO_GRACE, _AUTO_LATE = 4.2, 0.5
 _AT_ONCE = 0.1                                  # a cut just as the clock hits zero may be timed this much too early (s)
 _BONUS = (5, 10, 15, 20, 30)                    # points a foul or a climb adds at once
 _BONUS_ODDS = 0.002                             # probability of such a bonus at a reading; about three per match
@@ -100,6 +109,13 @@ class Reading:
     period: int | None             # which TELEOP period (1 to 6); not shown during AUTO
     points: dict[str, int]
     fuel: dict[str, int] | None = None
+
+
+class Tick(NamedTuple):
+    """The match clock changed by one second."""
+
+    frame: int                     # the first frame that shows the new number
+    timer: int                     # seconds left
 
 
 @dataclass(frozen=True)
@@ -214,29 +230,44 @@ class Scoreboard:
 
     def counting(self, alliance: str, phase: Phase) -> tuple[float, float]:
         """From when to when points added on the screen belong to this period."""
-        start, stop = self._sensed(alliance, phase)
+        phases = {one.name: one for one in self.phases}
+        over = phases["AUTO"].stop + _AUTO_GRACE if "AUTO" in phases else -np.inf
+        # if the video has a cut in between, switch as soon as TELEOP appears
+        if "TRANSITION" in phases:
+            over = min(over, phases["TRANSITION"].start + _AUTO_LATE)
+        start, stop = self._until(over, alliance, phase)
         return start, stop + (_LATE if phase.name != "AUTO" and stop == phase.stop + _GRACE else 0.0)
 
     def _sensed(self, alliance: str, phase: Phase) -> tuple[float, float]:
-        """From when to when balls counted by the official sensors belong to this period, as times on the screen.
-
-        Balls still inside count for a few more seconds after AUTO ends or the HUB goes inactive. If the same alliance's
-        HUB becomes active again, they belong to that next period from then on.
+        """From when to when balls counted by the official sensors belong to this period, both as shown on the on-screen
+        clock.
         """
         phases = {one.name: one for one in self.phases}
-        later = self.phases[list(phases).index(phase.name) + 1:]
+        if "TRANSITION" in phases:
+            over = phases["TRANSITION"].start + _HANDOVER
+        elif "AUTO" in phases:                           # the video doesn't show TELEOP starting
+            over = phases["AUTO"].stop + _PAUSE
+        else:
+            over = -np.inf
+        return self._until(over, alliance, phase)
+
+    def _until(self, over: float, alliance: str, phase: Phase) -> tuple[float, float]:
+        """From when to when this period counts. over is when AUTO stops counting (-inf if unknown): the next period takes
+        over at that moment, so no points are lost in between.
+
+        After a HUB goes inactive, balls still inside count for a few more seconds. If the same alliance's HUB becomes
+        active again, they count for the next period from then on.
+        """
+        later = self.phases[[one.name for one in self.phases].index(phase.name) + 1:]
         again = [after.start for after in later if alliance in after.active]
         start, stop = phase.start, max(min([phase.stop + _GRACE, *again]), phase.stop)
-        if "AUTO" in phases:
-            # AUTO counts until about the start of TELEOP and the next period takes over at that moment, so no
-            # points are lost in between. If the video has a cut there, switch right after TELEOP appears.
-            over = phases["AUTO"].stop + _AUTO_GRACE
-            if "TRANSITION" in phases:
-                over = min(over, phases["TRANSITION"].start + _AUTO_LATE)
+        if np.isfinite(over):
             if phase.name == "AUTO":
                 stop = over
+            elif phase.name == "TRANSITION":
+                start = over
             else:
-                start = over if phase.name == "TRANSITION" else max(start, over)
+                start = max(start, over)
         return start, max(start, stop)
 
 
@@ -316,8 +347,8 @@ def _team_at(image: np.ndarray, centre: float, top: int) -> tuple[float, str]:
 
 def read(image: np.ndarray, frame: int = 0) -> Reading | None:
     """Read one broadcast frame; None if there is no scoreboard, or the clock or a score can't be read."""
-    timer = _digits(image, _TIMER, dark=True)
-    if timer is None or len(timer) != 3:
+    timer = read_timer(image)
+    if timer is None:
         return None
     points = {}
     for box in _POINTS:
@@ -328,7 +359,15 @@ def read(image: np.ndarray, frame: int = 0) -> Reading | None:
     if len(points) < 2:
         return None
     period = _digits(image, _PERIOD, dark=True)
-    return Reading(frame, 60 * int(timer[0]) + int(timer[1:]), int(period) if period and len(period) == 1 else None, points, _fuel(image))
+    return Reading(frame, timer, int(period) if period and len(period) == 1 else None, points, _fuel(image))
+
+
+def read_timer(image: np.ndarray) -> int | None:
+    """Seconds left on the match clock, or None if it can't be read."""
+    text = _digits(image, _TIMER, dark=True)
+    if text is None or len(text) != 3:
+        return None
+    return 60 * int(text[0]) + int(text[1:])
 
 
 def _fuel(image: np.ndarray) -> dict[str, int] | None:
@@ -383,9 +422,16 @@ def _digits(image: np.ndarray, box: tuple[int, int, int, int], dark: bool, small
 class ScoreboardWatcher:
     def __init__(self):
         self._found: list[Reading] = []
+        self._ticks: list[Tick] = []
+        # number of the previous frame, and its seconds left
+        self._last: tuple[int, int | None] = (-1, None)
         self._teams: list[dict[str, tuple[str | None, ...]]] = []
 
     def update(self, frame: int, image: np.ndarray) -> None:
+        timer = read_timer(image)
+        if timer is not None and self._last == (frame - 1, timer + 1):
+            self._ticks.append(Tick(frame, timer))
+        self._last = frame, timer
         if frame % _EVERY == 0 and (seen := read(image, frame)) is not None:
             self._found.append(seen)
         if frame % _TEAMS_EVERY == 0 and (teams := read_teams(image)) is not None:
@@ -393,6 +439,10 @@ class ScoreboardWatcher:
 
     def result(self) -> list[Reading]:
         return self._found
+
+    def ticks(self) -> list[Tick]:
+        """The frames where the clock was seen to drop by exactly one second from one frame to the next."""
+        return self._ticks
 
     def teams(self) -> dict[str, tuple[str | None, ...]]:
         """Team numbers on the scoreboard, left to right: the most common reading of each cell, None if never read."""
@@ -405,11 +455,13 @@ class ScoreboardWatcher:
         return {alliance: tuple(usual(alliance, cell) for cell in range(len(_TEAM_CELLS[0]))) for alliance in ALLIANCES}
 
 
-def fit(found: Sequence[Reading], seconds: Callable[[np.ndarray], np.ndarray]) -> Scoreboard | None:
-    """Work out the periods from all readings; None if the clock can't be read.
+def fit(found: Sequence[Reading], seconds: Callable[[np.ndarray], np.ndarray], ticks: Sequence[Tick] = ()) -> Scoreboard | None:
+    """Work out the periods from all readings; None if the clock can't be read. seconds converts frame numbers to seconds
+    from the start of the video.
 
-    seconds converts frame numbers to seconds from the start of the video. Which alliance is active in SHIFT 1-4 is only
-    known after looking at the balls, see Scoreboard.taking_turns.
+    Readings are only 0.1 s apart, so a period change can be off by up to 0.05 s. With ticks, the clock changes seen
+    frame by frame, it is timed more closely. Which alliance is active in SHIFT 1-4 is only known after looking at the
+    balls, see Scoreboard.taking_turns.
     """
     if not found:
         return None
@@ -427,9 +479,25 @@ def fit(found: Sequence[Reading], seconds: Callable[[np.ndarray], np.ndarray]) -
     starts = [*_TELEOP_PHASES, ("", TELEOP)]
     spans = [(auto, "AUTO", AUTO, 0)]
     spans += [(teleop, name, TELEOP - start, TELEOP - stop) for (name, start), (_, stop) in pairwise(starts)]
-    phases = [Phase(name, clock.at(start), clock.at(stop), () if _turn(name) else ALLIANCES, clock.lost(start, stop))
+    exactly = _exactly(ticks, seconds)
+    phases = [Phase(name, exactly(clock.at(start), start), exactly(clock.at(stop), stop), () if _turn(name) else ALLIANCES, clock.lost(start, stop))
               for clock, name, start, stop in spans if clock is not None]
     return Scoreboard(time, goals, tuple(phase for phase in phases if phase.stop > time[0] and phase.start < time[-1]))
+
+
+def _exactly(ticks: Sequence[Tick], seconds: Callable[[np.ndarray], np.ndarray]) -> Callable[[float, float], float]:
+    """Turn the rough time when the clock had left seconds remaining into an exact one: every clock change nearby gives its
+    own estimate, and the median is used. The screen is sometimes a few frames late, so a single change can't be
+    trusted.
+    """
+    frame, timer = np.array(ticks, dtype=int).reshape(-1, 2).T
+    when = (seconds(frame - 1) + seconds(frame)) / 2
+
+    def exactly(rough: float, left: float) -> float:
+        there = when + timer - left
+        near = (np.abs(when - rough) < _REACH) & (np.abs(there - rough) < _SLIP)
+        return float(np.median(there[near])) if near.any() else rough
+    return exactly
 
 
 def _counted(found: Sequence[Reading], alliance: str, in_auto: np.ndarray) -> np.ndarray:

@@ -461,8 +461,8 @@ function clash(a, b) {
 }
 /**
  * Move badges apart until every one can be read. Two that overlap each give way by half, in the direction where
- * they overlap less, and keep their original order.
- * fixed ones (HUB counts, broadcast graphics) can't move; a badge that hits one moves to the nearest free spot.
+ * they overlap less, and keep their original order. fixed ones (HUB counts, broadcast graphics) can't move; a
+ * badge that hits one moves to the nearest free spot.
  */
 function settle(badges, fixed) {
   const home = badges.map(({ x, y }) => ({ x, y }));
@@ -566,9 +566,9 @@ function trace(s, from, to, colour, strength) { const items = []; trail(s, from,
 function whole(s) { trace(s, s.start, s.stop, ink["on-pick"], () => 1); return now >= s.start && now <= s.stop ? circle(s, ink["on-pick"], 3) : null; }
 /**
  * Project the 3D result back onto the video with the real parameters of the three cameras. If it is right, each
- * circle fits exactly around the ball in the picture.
- * It draws the moment of the frame the video is showing. The views are not captured together, so each one uses
- * its own time for the balls, but all use the main view's time for the counts so that they agree.
+ * circle fits exactly around the ball in the picture. It draws the moment of the frame the video is showing. The
+ * views are not captured together, so each one uses its own time for the balls, but all use the main view's time
+ * for the counts so that they agree.
  */
 function drawOver() {
   ctx.clearRect(0, 0, wide, high); if (frame < 0) return;
@@ -582,9 +582,8 @@ function drawOver() {
 }
 /**
  * Everything in one view except the badges; returns a function that draws those. clock is the time up to which
- * goals are counted.
- * A ball that this view should have seen but never did is left out: its position isn't accurate enough, and it
- * would look like an extra ball.
+ * goals are counted. A ball that this view should have seen but never did is left out: its position isn't
+ * accurate enough, and it would look like an extra ball.
  */
 function paintOver(name, clock) {
   const big = name === "main", balls = SHOTS.filter(s => shown(s) && s !== picked && !s.unseen?.includes(name));

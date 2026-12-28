@@ -29,16 +29,15 @@ HUB_OPENING_WIDTH = 41.7 * INCH        # flat to flat across the hexagon
 HUB_TOUCH_HEIGHT = HUB_OPENING_HEIGHT + BALL_RADIUS        # height of a ball's center when it touches the opening
 
 # On the side facing the center of the field, the HUB has a net that opens upward and stops balls that fly too
-# far. Most balls that hit it slide down outside the funnel, see events._NET_HOLDS.
-# Distances are from the HUB center and heights from the floor, measured on sheet 4 of drawing GE-26300.
+# far. Most balls that hit it slide down outside the funnel, see events._NET_HOLDS. Distances are from the HUB
+# center and heights from the floor, measured on sheet 4 of drawing GE-26300.
 NET_BOTTOM, NET_TOP = 65.0 * INCH, 120.36 * INCH
 _NET_BACK = (-26.7 * INCH, -33.76 * INCH)                  # how far behind the HUB the bottom and top edges are
 _NET_HALF_WIDTH = (21.1 * INCH, 27.6 * INCH)
 
 # Balls that drop into the HUB come out on the side facing the center of the field. There are four exit lanes
-# next to each other, each with a sensor that counts the balls.
-# Heights are measured on sheet 4 of drawing GE-26300; the spacing and width of the lanes are given on
-# GE-26402-01.
+# next to each other, each with a sensor that counts the balls. Heights are measured on sheet 4 of drawing
+# GE-26300; the spacing and width of the lanes are given on GE-26402-01.
 EXIT_BOTTOM, EXIT_TOP = 30.13 * INCH, 38.9 * INCH
 EXIT_PITCH, EXIT_WIDTH = 10.531 * INCH, 8.531 * INCH
 
@@ -49,9 +48,9 @@ _TRENCH_CLEAR, _TRENCH_PANEL = 22.25 * INCH, 10.5 * INCH    # height under the b
 _TRENCH_PANEL_Y, _TRENCH_HALF_DEEP = 3.39, 0.1              # y of the panel, and about half the thickness of the bar
 
 # A robot may only shoot at its HUB while its bumpers are at least partly inside its own ALLIANCE ZONE (manual
-# G407). A ball launched from anywhere else is a pass back to its own side.
-# The zone starts 4.24 m from the center line. A robot is about 0.9 m long with bumpers and its position is not
-# exact, so from 3.05 to 3.8 m it could be either.
+# G407). A ball launched from anywhere else is a pass back to its own side. The zone starts 4.24 m from the
+# center line. A robot is about 0.9 m long with bumpers and its position is not exact, so from 3.05 to 3.8 m it
+# could be either.
 ZONE_OUTSIDE, ZONE_INSIDE = 3.05, 3.8
 
 # Sizes of the other areas (manual 5.2 to 5.9), used to draw the field.
@@ -181,6 +180,13 @@ def to_hub(points: np.ndarray, alliance: str) -> np.ndarray:
     points = np.asarray(points, dtype=float)
     side = _HUB_SIGN[alliance]
     return np.stack([side * points[..., 0] - HUB_X, side * points[..., 1], points[..., 2]], axis=-1)
+
+
+def from_hub(points: np.ndarray, alliance: str) -> np.ndarray:
+    """The reverse of to_hub: from coordinates centered on the HUB back to field coordinates."""
+    points = np.asarray(points, dtype=float)
+    side = _HUB_SIGN[alliance]
+    return np.stack([side * (points[..., 0] + HUB_X), side * points[..., 1], points[..., 2]], axis=-1)
 
 
 def homeward(points: np.ndarray, alliance: str) -> np.ndarray:

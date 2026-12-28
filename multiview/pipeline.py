@@ -3,10 +3,9 @@
 It first samples a few short parts to see whether the video can be analyzed at all. Then it reads the video once: while
 looking for balls it also follows the AprilTags, reads the scoreboard, and finds robots and their team numbers. Only two
 parts are read again: around each period change, to see when the HUB lights come on, and the seconds after the match if
-the broadcast cut to full screen.
-After that it works out where the cameras are, when each frame was really captured and how every ball flew, and finally
-which team launched from where, whether the ball scored and where the six robots were all match. The result is compared
-with the official score on the screen.
+the broadcast cut to full screen. After that it works out where the cameras are, when each frame was really captured and
+how every ball flew, and finally which team launched from where, whether the ball scored and where the six robots were
+all match. The result is compared with the official score on the screen.
 
 Everything needed to name the teams stays in the result, so after the user corrects a team number, correct() works it
 out again without reading the video.
@@ -34,7 +33,7 @@ from .finale import Border, Finale
 from .result import MatchResult, covered, put
 from .robotnet import RobotWatcher, Sightings
 from .robots import Corrections, Earlier
-from .scoreboard import Reading, Scoreboard, ScoreboardWatcher
+from .scoreboard import Reading, Scoreboard, ScoreboardWatcher, Tick
 from .shooters import Volley
 from .timebase import TimeBase
 from .video import Follower, Frames, VideoError
@@ -84,6 +83,7 @@ class Seen:
     lost: float = 0.0                            # seconds at the end of the video that can't be read
     finales: tuple[Finale, ...] = ()             # stretches where the broadcast cut to full screen
     lights: tuple[int, ...] = ()                 # frames in which the HUB lights came on
+    ticks: tuple[Tick, ...] = ()                 # the frames where the match timer changed
 
 
 def analyze(video: str | Path, options: Options = Options(), progress: Progress = lambda share, text: None,
@@ -183,7 +183,7 @@ def observe(frames: Frames, net: BallNet, lenses: list[Lens], watcher: RobotWatc
     progress(1.0)
     stays, readings = tags.result(), board.result()
     return Seen(detections, stays, readings, board.teams(), None if watcher is None else watcher.result(), frames.lost,
-                finale.look(frames, border, net, lenses, cancelled), lights.look(frames, stays, readings, lenses, cancelled))
+                finale.look(frames, border, net, lenses, cancelled), lights.look(frames, stays, readings, lenses, cancelled), tuple(board.ticks()))
 
 
 def interpret(name: str, seen: Seen, lenses: list[Lens], workers: int, progress: Progress = lambda share, text: None,
@@ -208,7 +208,7 @@ def interpret(name: str, seen: Seen, lenses: list[Lens], workers: int, progress:
         """Time of this main-view frame (s)."""
         return base.time[frame - detections.first, 0] / 60
 
-    board = scoreboard.fit(seen.readings, shown)
+    board = scoreboard.fit(seen.readings, shown, seen.ticks)
     if board is not None:
         board = board.lit(shown(np.array(seen.lights, dtype=int)))
     wrong = suitable.problems(calibration, base, detections.first, detections.boxes, board)

@@ -16,9 +16,9 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import pairing
+from . import entries, pairing
 from .camera import VIEWS
-from .events import Shot
+from .events import Arrival, Shot, landing
 from .exits import NONE, Exits
 from .field import ALLIANCES
 from .reconstruct import Reconstruction
@@ -122,14 +122,30 @@ class MatchResult:
         return [i for i, shot in enumerate(self.shots) if shot.arrival is not None or i in self.volley_of]
 
     @cached_property
+    def landings(self) -> list[Arrival | None]:
+        """Where each shot came down on a HUB. Shots at a HUB that were lost in mid-flight are followed forward. None for
+        passes and shots that fell short.
+        """
+        def lost(i: int, shot: Shot) -> Arrival | None:
+            if i not in self.volley_of or self.target(i) != "hub":
+                return None
+            return landing(self.found.balls[shot.flights[-1]], shot.launch.alliance)
+        return [shot.arrival or lost(i, shot) for i, shot in enumerate(self.shots)]
+
+    def hit(self, shot: int) -> Arrival | None:
+        """Where this shot came down on a HUB, or None if it never got there. A shot lost in mid-flight only counts as
+        getting there if it is estimated to have gone in.
+        """
+        return self.shots[shot].arrival or (self.landings[shot] if self.scored[shot] > 0.5 else None)
+
+    @cached_property
     def pairs(self) -> dict[str, pairing.Pairs]:
         """For each alliance, the balls seen going in matched with the balls seen coming out."""
         found = {}
         for alliance in ALLIANCES:
-            entries = pairing.Entries.of(self.found.balls, [self.shots[i] for i in np.flatnonzero(self._entering(alliance))])
-            odds, mine = entries.odds(), self.exits.alliance == alliance
-            chance = self.exits.chance[mine]
-            found[alliance] = pairing.pair(entries.time, odds, self.exits.time[mine], chance / (1 - chance), entries.clear(odds),
+            here, mine = np.flatnonzero(self.entering(alliance)), self.exits.alliance == alliance
+            seen = entries.read(self.found.balls, [self.shots[i] for i in here], [self.landings[i] for i in here])
+            found[alliance] = pairing.pair(seen.time, seen.chance, self.exits.time[mine], self.exits.chance[mine], seen.clear,
                                            dark=self.exits.unfilmed(alliance))
         return found
 
@@ -138,9 +154,9 @@ class MatchResult:
         pairs = self.pairs[alliance]
         return float(pairs.entered.sum() + pairs.alone.sum() + pairs.unseen.sum())
 
-    def _entering(self, alliance: str) -> np.ndarray:
+    def entering(self, alliance: str) -> np.ndarray:
         """Whether each shot reached this alliance's HUB."""
-        return np.array([shot.arrival is not None and shot.arrival.alliance == alliance for shot in self.shots], dtype=bool)
+        return np.array([hit is not None and hit.alliance == alliance for hit in self.landings], dtype=bool)
 
     def _spans(self, alliance: str) -> dict[Phase | None, tuple[np.ndarray, np.ndarray]]:
         """Probability that each ball seen going in, and each seen coming out, counts in each period for this alliance.
@@ -156,13 +172,13 @@ class MatchResult:
 
     @cached_property
     def phases(self) -> list[dict]:
-        """FUEL that scored in each period for both alliances, next to the count on the scoreboard.
+        """The goals the official score should count for both alliances in each phase, and what the on-screen score
+        counted. Empty if the scoreboard can't be read.
 
-        Empty without a scoreboard. entered and left are how many of the balls seen going in and seen coming out really
-        scored (expected values). goals combines the two, see _total.
-        count is the number to report: a goal is always a whole ball, so it is goals rounded to the nearest integer.
-        unfinished means the scoreboard stops before the count is complete (the last period), so the official total ends
-        up a few higher. skipped is how many seconds of the period are missing from the video.
+        entered and left are the expected numbers of real balls seen at the opening and at the exits. goals is the
+        estimate that combines both, see Pairs.total. count is the number to report: goals are whole balls, so it is the
+        nearest integer. unfinished means the on-screen score was not final yet (the last phase), and the official total
+        will be a few balls higher. skipped is how many seconds of the phase were not filmed.
         """
         if self.board is None:
             return []
@@ -172,7 +188,7 @@ class MatchResult:
             for alliance in phase.active:
                 pairs, (into, out) = self.pairs[alliance], spans[alliance][phase]
                 entered[alliance], left[alliance] = float(pairs.entered @ into), float(pairs.left @ out)
-                goals[alliance] = _total(pairs, into, out)
+                goals[alliance] = pairs.total(into, out)
             rows.append({
                 "name": phase.name, "start": phase.start, "stop": phase.stop,
                 "goals": goals, "count": {alliance: _whole(total) for alliance, total in goals.items()}, "entered": entered, "left": left,
@@ -191,7 +207,7 @@ class MatchResult:
         for alliance in ALLIANCES:
             pairs, left = self.pairs[alliance], self.exits.time[self.exits.alliance == alliance]
             for phase, (into, out) in self._spans(alliance).items():
-                entered, total = pairs.entered * into, _total(pairs, into, out)
+                entered, total = pairs.entered * into, pairs.total(into, out)
                 if entered.sum() > _FAINT * total:
                     part = entered + pairs.unseen * into + _shared(pairs.alone * out, left, pairs.leaving + pairing.HABITS.roll, entered)
                     found[alliance][phase] = part * total / part.sum()
@@ -225,7 +241,7 @@ class MatchResult:
         """
         worth = self.scored.copy()
         for alliance in ALLIANCES:
-            worth[self._entering(alliance)] = sum([*self._worth[alliance].values(), *self._alone_in[alliance].values()])
+            worth[self.entering(alliance)] = sum([*self._worth[alliance].values(), *self._alone_in[alliance].values()])
         return worth
 
     def _owners(self, alliance: str) -> tuple[list[tuple[str, str | None]], np.ndarray]:
@@ -252,18 +268,17 @@ class MatchResult:
 
         worth is a probability, so sums of it have decimals, but a goal is always a whole ball. Each time an alliance's
         total for a period rounds up to one more, the count goes up by one and the team that is owed the most at that
-        point gets it.
-        So at any moment the teams add up to the alliance's total, and at the end of a period that total equals count in
-        phases. Balls that go in while the HUB is inactive don't score and go to nobody.
+        point gets it. So at any moment the teams add up to the alliance's total, and at the end of a period that total
+        equals count in phases. Balls that go in while the HUB is inactive don't score and go to nobody.
         """
         goals = []
         for alliance in ALLIANCES:
-            here = np.flatnonzero(self._entering(alliance))
+            here = np.flatnonzero(self.entering(alliance))
             owners, share = self._owners(alliance)
             unknown = np.array([source == "unknown" for source, _ in owners], dtype=float)
             # about when the balls seen at an exit went in
             begun = self.exits.time[self.exits.alliance == alliance] - pairing.HABITS.roll
-            when = np.concatenate([[self.shots[i].arrival.time for i in here], begun])
+            when = np.concatenate([[self.landings[i].time for i in here], begun])
             for phase, worth in {**self._worth[alliance], **self._alone_in[alliance]}.items():
                 # in other periods these are already shared among the balls seen going in
                 unclaimed = self._unclaimed[alliance].get(phase, np.zeros(len(begun)))
@@ -276,7 +291,7 @@ class MatchResult:
         """Probability that each shot really scored: how it fell into the opening, and whether a ball came out later."""
         goal = np.array([shot.goal for shot in self.shots], dtype=float)
         for alliance in ALLIANCES:
-            goal[self._entering(alliance)] = self.pairs[alliance].entered
+            goal[self.entering(alliance)] = self.pairs[alliance].entered
         return goal
 
     @cached_property
@@ -298,6 +313,10 @@ class MatchResult:
             unknown[i, ALLIANCES.index(alliance)] = max(1.0 - self.shooters.human[i] - self.shooters.chance[i].sum(), 0.0)
         phase = next((one for one in self.board.phases if one.name == "AUTO"), None) if self.board else None
         at_hub = np.array([self.target(i) == "hub" for i in range(len(self.shots))], dtype=bool)
+        # A ball already in the funnel when first seen is either a new ball that was missed earlier or the
+        # previous one bouncing: count it as a shot by its chance of being new
+        inside = np.array([shot.arrival is not None and shot.arrival.surface == "funnel" for shot in self.shots], dtype=bool)
+        tried = at_hub * np.where(inside, self.scored, 1.0)
         early = np.array([phase is not None and self.found.balls[shot.flights[0]].start < phase.stop for shot in self.shots], dtype=bool)
         count = Counter((goal.alliance, goal.source, goal.team) for goal in self.tally)
         auto_count = Counter((goal.alliance, goal.source, goal.team) for goal in self.tally if goal.phase == "AUTO")
@@ -306,14 +325,14 @@ class MatchResult:
         for source, share, teams, sides in (("robot", self.shooters.chance, self.shooters.teams, self.shooters.sides),
                                             ("human", human, (None, None), ALLIANCES), ("unknown", unknown, (None, None), ALLIANCES)):
             for mine, team, alliance in zip(share.T, teams, sides):
-                here, who = self._entering(alliance), (alliance, source, team)
+                here, who = self.entering(alliance), (alliance, source, team)
                 owners, theirs = owned[alliance]
                 goals = theirs[:, owners.index((source, team))] * np.where(here, self.worth, 0.0)
                 unclaimed = {one: worth.sum() for one, worth in self._unclaimed[alliance].items()} if source == "unknown" else {}
                 more = sum(unclaimed.values())
                 if team is None and mine.sum() + goals.sum() + more < 0.05:
                     continue
-                rows.append({"team": team, "alliance": alliance, "source": source, "shots": float(mine[at_hub].sum()),
+                rows.append({"team": team, "alliance": alliance, "source": source, "shots": float(mine @ tried),
                              "made": float(mine[at_hub & here] @ self.scored[at_hub & here]), "goals": float(goals.sum() + more),
                              "auto": float(goals[early].sum() + unclaimed.get(phase, 0.0)) if phase is not None else None,
                              "passes": float(mine[~at_hub].sum()),
@@ -401,7 +420,7 @@ class MatchResult:
             one["launch"] = {"time": launch.time, "place": launch.place, "velocity": launch.velocity, "speed": launch.speed,
                              "elevation": launch.elevation, "distance": launch.distance, "alliance": launch.alliance,
                              "observed": launch.seen, "human": self.by_human(i)}
-        if (arrival := shot.arrival) is not None:
+        if (arrival := self.hit(i)) is not None:
             one["arrival"] = {"time": arrival.time, "alliance": arrival.alliance, "surface": arrival.surface,
                               "place": arrival.place, "margin": arrival.margin, "angle": arrival.angle, "sigma": arrival.sigma}
         return one
@@ -449,7 +468,7 @@ class MatchResult:
     def _shot_rows(self) -> Iterable[dict]:
         for number, i in enumerate(self.kept):
             shot, volley, (team, sure) = self.shots[i], self.volley_of.get(i), self.shooter_of(i)
-            launch, arrival = shot.launch, shot.arrival
+            launch, arrival = shot.launch, self.hit(i)
             yield {
                 "id": number, "alliance": _ALLIANCE[(arrival or launch).alliance],
                 "team": team, "team confidence (%)": round(100 * sure) if team else None,
@@ -516,24 +535,13 @@ def _credit(when: np.ndarray, owed: np.ndarray) -> Iterator[tuple[float, int]]:
         yield float(when[at]), who
 
 
-def _total(pairs: pairing.Pairs, into: np.ndarray, out: np.ndarray) -> float:
-    """How many balls scored in a stretch of time.
-
-    into and out are the probabilities that each ball seen going in, or seen coming out, falls in that stretch. Balls
-    seen at an exit count when they came out; balls seen only going in, or not at all, at an estimated time.
-    """
-    return float(pairs.left @ out + (pairs.entered - pairs.both + pairs.unseen) @ into)
-
-
 def put(files: dict[Path, bytes], fixed: Collection[Path] = ()) -> list[str]:
     """Write several files without mixing old and new ones.
 
     Everything goes into temporary files first, which are renamed only when all of them are written, so the old files
-    survive a failure halfway.
-    If an old file can't be replaced because another program has it open (usually Excel), the new one gets another name,
-    and the returned list tells the user.
-    fixed are files that must keep their name because they are looked up by it later. If one of those can't be replaced,
-    PermissionError is raised and nothing is changed.
+    survive a failure halfway. If an old file can't be replaced because another program has it open (usually Excel), the
+    new one gets another name, and the returned list tells the user. fixed are files that must keep their name because
+    they are looked up by it later. If one of those can't be replaced, PermissionError is raised and nothing is changed.
     """
     drafts = {path: path.with_name(path.name + ".tmp") for path in files}
     try:

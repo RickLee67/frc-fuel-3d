@@ -23,19 +23,22 @@ from . import sight
 from ._jit import njit
 from .camera import VIEWS, Camera
 from .extend import ViewPoints
-from .field import ALLIANCES, BALL_RADIUS, HUB_HALF_WIDTH, HUB_X, behind_hub
+from .field import ALLIANCES, BALL_RADIUS, HUB_HALF_WIDTH, HUB_X, behind_hub, from_hub
 from .flight import FPS
 from .reconstruct import Reconstruction
 from .timebase import TimeBase
 
 # Where a ball is and how fast it moves as it leaves the HUB face (HUB coordinates, m and m/s), measured from
 # 6,894 clearly seen balls.
-_FACE, _HEIGHT = -0.597, 0.858
+FACE, HEIGHT = -0.597, 0.858
 LANES = np.array([-0.436, -0.149, 0.125, 0.42])
 SPEED = np.array([-2.02, -0.09, -0.61])                     # out of the exit (negative x), sideways, up
 SPREAD = np.array([0.36, 0.33, 0.42])
 _TOGETHER = 0.65                                             # correlation: balls that come out faster also fall faster
-_GRAVITY = 9.66
+GRAVITY = 9.66
+# a ball's center crosses that face on average this much (s) after the first detection linked into its
+# flight
+LATE = 0.05
 
 _GUESSES = 200                 # number of velocities to try
 _STEP = 1 / 60
@@ -193,10 +196,9 @@ def _paths(alliance: str, speeds: np.ndarray) -> np.ndarray:
     Flattened in the order lane, velocity, time.
     """
     lane, speed, time = np.meshgrid(LANES, np.arange(len(speeds)), _WATCH, indexing="ij")
-    place = np.stack([_FACE + speeds[speed, 0] * time, lane + speeds[speed, 1] * time,
-                      _HEIGHT + speeds[speed, 2] * time - 0.5 * _GRAVITY * time**2], axis=-1).reshape(-1, 3)
-    side = 1.0 if alliance == "blue" else -1.0
-    return place * [side, side, 1] + [side * HUB_X, 0, 0]
+    place = np.stack([FACE + speeds[speed, 0] * time, lane + speeds[speed, 1] * time,
+                      HEIGHT + speeds[speed, 2] * time - 0.5 * GRAVITY * time**2], axis=-1).reshape(-1, 3)
+    return from_hub(place, alliance)
 
 
 def _appearance(camera: Camera, view: str, boxes: np.ndarray, place: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

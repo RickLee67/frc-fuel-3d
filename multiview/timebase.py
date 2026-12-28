@@ -235,13 +235,15 @@ def _best_path(due, inserted, reward, base, cadence, following, first, step, uni
     return path + base, total
 
 
-def _updated(changes: np.ndarray) -> np.ndarray:
+def updated(changes: np.ndarray) -> np.ndarray:
     """Whether each frame of a view is new.
 
     A view that updates every frame is easy: a repeated frame hardly changes. A 30 fps view shows every frame twice, and
     after compression the repeat often still changes by 20 or 30 percent of the usual amount, too much to tell from the
     amount alone. But large and small changes take turns, and that rhythm gives it away.
     """
+    if len(changes) < 2:                        # nothing before it to compare with
+        return np.ones(len(changes), dtype=bool)
     level = np.log(np.maximum(changes, 5.0))
     if np.median(np.abs(np.diff(level))) < _SWING:
         return changes >= _STALE * _usual_change(changes)
@@ -387,7 +389,7 @@ def estimate(changes: np.ndarray, detections: dict[str, ViewDetections]) -> Time
     """
     changes = np.asarray(changes, dtype=float)
     relative = _relative_change(changes)
-    fresh = np.stack([_updated(changes[:, v]) for v in range(len(VIEWS))], axis=1)
+    fresh = np.stack([updated(changes[:, v]) for v in range(len(VIEWS))], axis=1)
     fresh[0] = True
     usual = np.array([_usual_gap(fresh[:, v]) for v in range(len(VIEWS))])
     clock, doubtful = _video_clock(relative, fresh, usual)
@@ -408,7 +410,7 @@ def stops(changes: np.ndarray) -> int:
 
     Splices stop them too, so as many as the clip could contain are subtracted. changes is the same as in estimate.
     """
-    fresh = np.stack([_updated(changes[:, v]) for v in range(len(VIEWS))], axis=1)
+    fresh = np.stack([updated(changes[:, v]) for v in range(len(VIEWS))], axis=1)
     usual = min(_usual_gap(fresh[:, v]) for v in range(len(VIEWS)))
     long = np.count_nonzero(np.diff(np.flatnonzero(fresh.any(axis=1))) > _LONG * usual)
     return max(long - int(np.ceil(len(changes) / _spacing(60)[0])), 0)

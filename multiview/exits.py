@@ -15,26 +15,24 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from functools import lru_cache
-from pathlib import Path
 
 import numpy as np
 from scipy.special import expit
 
-from . import drops, origins
+from . import drops, networks, origins, pairing, trails
 from .camera import VIEWS
 from .drops import Drops
 from .events import Shot
+from .field import ALLIANCES
 from .origins import Origins
 from .reconstruct import Reconstruction
 from .timebase import TimeBase
 
-WEIGHTS = Path(__file__).parent / "data" / "exits.npz"
 _UNLIKELY = 0.02           # skip flights less likely than this to have started at an exit
 _SHARE, _ENOUGH = 0.2, 20  # a drop using this share of a flight's detections is the same ball; count this many at most
-_LATE = 0.05               # drops are timed at the HUB face, on average this much (s) after a flight's first detection
 _NEAR = 0.5                # another entry within this time counts as nearby (s)
 _CERTAIN = 1e-4            # leave at least this much doubt, however sure the network is
+_WHILE = 0.5               # how far to look either side when measuring how busy it was (std dev, s)
 
 
 @dataclass(frozen=True)
@@ -54,7 +52,8 @@ class Exits:
         return np.array([span for side, *span in self.dark if side == alliance]).reshape(-1, 2)
 
 
-NONE = Exits(np.empty(0, int), np.empty(0, "<U4"), np.empty(0), np.empty(0))
+# the exits were not checked
+NONE = Exits(np.empty(0, int), np.empty(0, "<U4"), np.empty(0), np.empty(0), tuple((side, -np.inf, np.inf) for side in ALLIANCES))
 
 
 @dataclass(frozen=True)
@@ -89,7 +88,7 @@ def read(base: TimeBase, found: Reconstruction, shots: Sequence[Shot], first: in
     some, dark = candidates(base, found, shots, first), drops.unfilmed(base, found, first, until)
     if not len(some.time):
         return replace(NONE, dark=dark)
-    chance = np.clip(expit(_network(features(found, some))), _CERTAIN, 1 - _CERTAIN)
+    chance = np.clip(expit(networks.score("exits", features(found, some))), _CERTAIN, 1 - _CERTAIN)
     order = np.argsort(some.time, kind="stable")
     order = order[some.time[order] < until]
     return Exits(np.where(some.flight >= 0, some.number[some.flight], -1)[order] if len(some.number) else some.flight[order],
@@ -134,7 +133,7 @@ def candidates(base: TimeBase, found: Reconstruction, shots: Sequence[Shot], fir
     lone = np.array([i for i in range(len(number)) if i not in link], dtype=int)
     begun = np.array([balls[k].start for k in number], dtype=float)
     return Candidates(begins, chance, number, fallen, other / hits, alien / hits,
-                      np.concatenate([fallen.alliance, begins.alliance[lone]]), np.concatenate([fallen.time - _LATE, begun[lone]]),
+                      np.concatenate([fallen.alliance, begins.alliance[lone]]), np.concatenate([fallen.time - drops.LATE, begun[lone]]),
                       np.concatenate([np.array(best, dtype=int), lone]), np.concatenate([np.arange(len(fallen)), np.full(len(lone), -1)]),
                       np.concatenate([np.array([len(mine) for mine in members], dtype=int), np.ones(len(lone), dtype=int)]))
 
@@ -143,7 +142,17 @@ def features(found: Reconstruction, some: Candidates) -> dict[str, np.ndarray]:
     """Features of every entry, scaled to about 1. The half for a missing flight or drop is 0."""
     flying, fallen = some.flight >= 0, some.drop >= 0
     return {"has_flight": flying.astype(float), "has_drop": fallen.astype(float), "parts": np.minimum(some.parts, 3) - 1.0,
-            **_listed(_of_flights(found, some), some.flight), **_listed(_of_drops(some), some.drop), **_of_neighbours(some)}
+            **_listed(_of_flights(found, some), some.flight), **_listed(_of_drops(some), some.drop), **_of_neighbours(some),
+            **trails.features(found, some), "busy": _busy(some)}
+
+
+def guess(some: Candidates) -> np.ndarray:
+    """How real each entry looks from its position and velocity alone. Those not linked into a flight only have their
+    votes.
+    """
+    chance, alone = np.append(some.chance, 0.0)[some.flight], some.flight < 0
+    chance[alone] = expit(0.8 * some.fallen.score[some.drop[alone]] - 0.3)
+    return chance
 
 
 def _listed(columns: dict[str, np.ndarray], index: np.ndarray) -> dict[str, np.ndarray]:
@@ -207,16 +216,14 @@ def _of_neighbours(some: Candidates) -> dict[str, np.ndarray]:
             for scale in scales}
 
 
-@lru_cache(maxsize=1)
-def _weights() -> dict[str, np.ndarray]:
-    with np.load(WEIGHTS, allow_pickle=False) as file:
-        return {name: file[name] for name in file.files}
-
-
-def _network(columns: dict[str, np.ndarray]) -> np.ndarray:
-    """Log-odds that each entry is real: a direct weighted sum plus one hidden layer."""
-    net = _weights()
-    if list(net["names"]) != list(columns):
-        raise ValueError(f"{WEIGHTS.name} was trained with different features; use the one that came with this version")
-    values = (np.stack(list(columns.values()), axis=1) - net["mean"]) / net["spread"]
-    return net["bias"] + values @ net["direct"] + np.tanh(values @ net["into"] + net["offset"]) @ net["out"]
+def _busy(some: Candidates) -> np.ndarray:
+    """How many other balls per second were dropping out around then, as a log. The more balls, the easier it is to follow
+    the wrong one.
+    """
+    chance, others = np.clip(guess(some), 0.018, 0.97), np.zeros(len(some.time))
+    for alliance in ALLIANCES:
+        here = some.alliance == alliance
+        time, weight = some.time[here], chance[here]
+        # the part taken off is the ball itself
+        others[here] = pairing.density(time, time, weight, _WHILE) - weight / (_WHILE * np.sqrt(2 * np.pi))
+    return np.log((others + 0.3) / 3)

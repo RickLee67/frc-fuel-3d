@@ -35,7 +35,7 @@ python -m multiview match.mp4                 analyze it; the results go into th
 python -m multiview --film whole match.mp4    write a video with the 3D drawn over it
 ```
 
-One full match took 24 minutes on my laptop (4-core Intel Core i7-1195G7, no dedicated GPU) with `openvino`. Without it, expect a bit over an hour. The first run also compiles some code and may print a few `NumbaPerformanceWarning` lines. You can ignore them.
+One full match took 39 minutes on my laptop (4-core Intel Core i7-1195G7, no dedicated GPU) with `openvino`, while I was also using it for other work. Without it, expect a bit over an hour. The first run also compiles some code and may print a few `NumbaPerformanceWarning` lines. You can ignore them.
 
 | File in `match_3d` | What is in it |
 |---|---|
@@ -66,18 +66,24 @@ I compare each alliance's count in each period with the official number on the F
 
 | Test | Accuracy |
 |---|---|
-| 32 new matches, counted once with an earlier version that was frozen before I looked at the official numbers | 97.6% (AUTO 98.8%) |
-| 90 matches with the current version, including matches I used to tune it | 98.6% (AUTO 99.1%) |
+| 30 new matches, counted once. The program was frozen before I looked at the official numbers. | 98.8% (AUTO 98.7%) |
+| 32 other new matches with an earlier version, done the same way | 97.6% (AUTO 98.8%) |
 
-There is no official answer for who shot each ball. I checked 160 random balls from 18 new matches against the video, with an AI model reading them. When the program named a team, it was right about 91.5% of the time.
+In the first test I also split the results by alliance and period. The lowest of those 14 groups was 97.6% (blue, TRANSITION).
+
+That test started with 32 matches. I left two out before looking at the official numbers, because the program can't use their video: one only has the main view, and in the other a small view doesn't show enough field tags. I also left out one ENDGAME that is missing 12 seconds of video. In the second test, 2 of the 34 events had no usable match.
+
+There is no official answer for who shot each ball. So I took 160 scored balls from 14 matches, and two AI readers each watched the video and wrote down who shot them, without seeing the program's answers. The readers agreed on 159 of them. The program got about 96.7% right (95% range: 93% to 98%). That includes an estimate for the few balls (about 3%) that are only seen at an exit. An earlier version got 91.5% on a different set of balls.
+
+This version has two small changes since those tests: it doesn't search repeated frames twice, and it recovers when a small view suddenly gets out of sync. I only checked those on matches I had already used.
 
 What it gets wrong:
 
 - It misses balls when robots crowd the front of a HUB or park right under an exit.
 - Balls can go to the wrong team when bumper numbers are hard to read or two robots are close together.
+- Balls thrown by a human player are sometimes credited to a robot.
 - If it can't read the team numbers on the scoreboard, it can't name anyone.
-
-Known problem: shot accuracy reads too low in this version. For all robots together it says 61%, but the real number is about 71% (estimated from 140 balls that an AI checked on video). The number of FUEL scored is not affected.
+- Shot accuracy reads a little low. For all robots together in 75 matches it says 67%, but the real number is about 71% (estimated from 140 balls that an AI checked on video). The number of FUEL scored is not affected.
 
 ## How it works
 
@@ -88,13 +94,13 @@ Known problem: shot accuracy reads too low in this version. For all robots toget
 5. **Scoring.** Balls going into the HUB are matched one by one with balls coming out of the exits.
 6. **Teams.** A second network finds the robots and reads their numbers. Each robot is followed through the match, and each ball is traced back to the robot it came from.
 
-The program never uses the score on the screen to count. It only shows it next to the result. The part that recognizes balls at the exits was trained on score changes from earlier matches.
+The program never uses the score on the screen to count. It only shows it next to the result. The parts that decide whether a ball went in, at the top of the HUB and at the exits, were trained on score changes from earlier matches.
 
 ## What is in this repository
 
-- `multiview/` is the program. `multiview/data/` has the field layout, known cameras and digit templates.
+- `multiview/` is the program. `multiview/data/` has the field layout, known cameras, digit templates and the two tiny networks that decide whether a ball went in.
 - `models/` has the three neural networks.
-- `training/robotnet/` is the code that trained the robot detector. The training images are not included because they are frames from match videos. The training code for the other two networks is not included either.
+- `training/robotnet/` is the code that trained the robot detector. The training images are not included because they are frames from match videos. The training code for the other networks is not included either.
 
 I'm a student, so it may take me a while to answer issues.
 

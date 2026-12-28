@@ -82,6 +82,7 @@ _RELEASE = 0.55            # an unseen launch is traced back to this height (m);
 _LOW = 1.1                 # a flight that starts below this (m), rising faster than _RISING (m/s), includes its launch
 _RISING = 1.5
 _LONGEST = 1.6             # longest time a ball is in the air (s)
+_FALLS = 2.2               # follow a ball lost in mid-flight forward by at most this much (s)
 _BLOCKED = 1.0             # unseen launch: look back this long (s) for a flight cut off by the scoreboard or graphics
 _ASTRAY = 4.0              # a short flight seen in one view can be this far off in depth (m); skip only what is farther
 _REJOINED = 0.8            # share of matches that are really one ball; flights taken from other times match 20% too
@@ -108,8 +109,9 @@ class Arrival:
 
     alliance: str
     time: float                # seconds
-    # opening: bottom of the ball drops to opening height; net: hits the net at the back; behind: hits
-    # the net from outside; funnel: already in the funnel when first seen
+    # opening: the bottom of the ball came down to the height of the opening. net: it touched the net at the
+    # back. behind: it hit the net from outside. funnel: it was already in the funnel when first seen. lost: it
+    # was lost in mid-flight and its path was followed forward (see landing; never used in Shot.arrival).
     surface: str
     place: np.ndarray          # HUB coordinates: toward the alliance wall, sideways, height above the floor (m)
     margin: float              # distance inside the edge of the opening, or of the net (m); negative outside
@@ -470,12 +472,30 @@ def _touch(ball: BallFlight, seconds: np.ndarray, path: np.ndarray, alliance: st
         margin = float(min(half_width[k] - abs(v[k]), field.NET_TOP - z[k])) * (1 if surface == "net" else -1)
     if margin < -_FAR:
         return None
-    velocity = ball.flight.velocity(seconds[k:k + 1])[0]
+    return _arrived(ball, float(seconds[k]), alliance, surface, place[k], margin)
+
+
+def _arrived(ball: BallFlight, moment: float, alliance: str, surface: str, place: np.ndarray, margin: float) -> Arrival:
+    velocity = ball.flight.velocity(moment)[0]
     along = np.eye(3)
-    if surface == "opening":                     # an error in height moves the landing point along the path
+    if surface in ("opening", "lost"):           # an error in height moves the landing point along the path
         along[:, 2] -= velocity / min(velocity[2], -0.5)
-    cov = (along @ ball.flight.position_cov(seconds[k:k + 1])[0] @ along.T)[:2, :2]
-    return Arrival(alliance, float(seconds[k]), surface, place[k], margin, velocity, cov)
+    cov = (along @ ball.flight.position_cov(moment)[0] @ along.T)[:2, :2]
+    return Arrival(alliance, moment, surface, place, margin, velocity, cov)
+
+
+def landing(ball: BallFlight, alliance: str) -> Arrival | None:
+    """Where on the alliance's HUB a ball lost in mid-flight would come down, following its path forward. None if it was
+    already below the opening when it was lost, or was not heading there.
+    """
+    seconds = np.arange(ball.end, ball.end + _FALLS, _STEP)
+    path = ball.flight.position(seconds)
+    below = (path[:, 2] < field.HUB_TOUCH_HEIGHT) & (ball.flight.velocity(seconds)[:, 2] < 0)
+    k = int(below.argmax())
+    if below[0] or not below[k]:
+        return None
+    place = field.to_hub(path[k], alliance)
+    return _arrived(ball, float(seconds[k]), alliance, "lost", place, float(field.catch_margin(place)))
 
 
 def _chance(ball: BallFlight, hit: Arrival, aimed: bool) -> float:

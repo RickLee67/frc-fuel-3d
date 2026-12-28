@@ -8,7 +8,7 @@ two tracks are fitted together with one flight model, and the result is weighed 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import count, pairwise
 
 import numpy as np
@@ -16,7 +16,7 @@ import numpy as np
 from . import flight, track2d
 from ._jit import njit
 from .camera import VIEWS, Rig
-from .clocks import SYNCHRONOUS, ViewClock, constant, each_ball
+from .clocks import SYNCHRONOUS, ViewClock, constant, each_ball, joined
 from .field import BALL_RADIUS, HALF_LENGTH, HALF_WIDTH
 from .flight import AeroPrior, Flight, Observations
 from .track2d import Tracklet
@@ -40,6 +40,13 @@ _MAX_SPEED = 20.0           # no ball is faster than this (m/s)
 _CLOCK_POINTS, _CLOCK_SPAN = 10, 19.0      # a main view track needs this many points and length (1/60 s) for timing
 _CLOCK_FEWEST, _CLOCK_BRIEF = 5, 9.0       # less for small views: they are close, so balls fly out of them quickly
 _CLOCK_SHIFTS = np.array([0.0, -3.0, 3.0, -6.0, 6.0, -9.0, 9.0])     # rough delays to try (1/60 s), smallest first
+# a delay this far from the known one (1/60 s) finds no pairs when we match with the known one
+_ASTRAY = 2.0
+# balls this close in time whose delays differ by less than this belong to one group (1/60 s)
+_SPELL, _ALIKE = 120.0, 0.5
+# how many balls a group needs, and how many times more than the known delay finds, before we believe
+# the small view really jumped
+_GROUP, _MANY = 5, 3
 _STATION = 2.0              # human players throw from behind the alliance wall, so both ends extend this far (m)
 _CORNER = 1.0               # they can stand past its corners too, so behind the wall the sides extend this far (m)
 # Ranges of x, y and z that a ball can be in (m).
@@ -474,13 +481,44 @@ def _finish(pool: _Pool, group: _Group) -> Draft:
 
 
 def measure_delays(tracklets: dict[str, list[Tracklet]], rig: Rig, clocks: dict[str, ViewClock] | None = None) -> dict[str, np.ndarray]:
-    """Measure the delays from balls that the main view and a small view both see clearly.
+    """Measure the delays using balls that the main view and a small view both see clearly.
 
-    clocks is how late each small view is as far as we know; a rough value will do. Each pair is fitted with the delay
-    as an unknown, and then every point of the small view gets its own delay. Returns an (n, 4) array per small view:
-    time, delay, standard deviation (all in 1/60 s) and the number of the pair.
+    clocks is roughly how late each small view is, as far as we know. In the seconds where a small view suddenly jumps
+    by several frames, other delays are tried. Each pair is fitted with the delay as an unknown, then every point in the
+    small view gives its own delay. Returns an (n, 4) array per small view: time, delay, standard deviation (all in 1/60
+    s), and which pair it is.
     """
-    return {view: _paired(tracklets, rig, view, [(clocks or {}).get(view, SYNCHRONOUS)])[0] for view in VIEWS[1:]}
+    result = {}
+    for view in VIEWS[1:]:
+        about = (clocks or {}).get(view, SYNCHRONOUS)
+        # the first shift is 0, the delay we already know
+        guesses = [replace(about, level=about.level + shift) for shift in _CLOCK_SHIFTS]
+        known, *others = _paired(tracklets, rig, view, guesses)
+        result[view] = joined([known, max((_jumped(rows, known, about) for rows in others), key=len)])
+    return result
+
+
+def _jumped(rows: np.ndarray, known: np.ndarray, about: ViewClock) -> np.ndarray:
+    """Of the rows that only pair up with a different delay, the ones that show the small view really jumped: far from
+    about, agreeing with each other, in seconds where the known delay finds almost no pairs.
+    """
+    time, delay, _ = each_ball(rows).T
+    usual = each_ball(known)[:, 0]
+
+    def near(moments: np.ndarray, way: int) -> np.ndarray:
+        """For every ball (row), looking in direction way: which moments (columns) fall within _SPELL."""
+        after = way * (moments - time[:, None])
+        return (0 <= after) & (after < _SPELL)
+
+    astray = np.abs(delay - about.at(time)) > _ASTRAY
+    alike = astray & astray[:, None] & (np.abs(delay - delay[:, None]) < _ALIKE)
+    chosen = np.zeros(len(time), dtype=bool)
+    # look ahead, then back: the other side of the jump pairs up fine and must not be counted
+    for way in (1, -1):
+        chosen |= (alike & near(time, way)).sum(axis=1) >= np.maximum(_MANY * near(usual, way).sum(axis=1), _GROUP)
+    chosen &= chosen.sum() >= _GROUP        # just a few of them are chance matches at the edge of a chunk
+    _, pair = np.unique(rows[:, 3], return_inverse=True)
+    return rows[chosen[pair]]
 
 
 def try_delays(tracklets: dict[str, list[Tracklet]], rig: Rig) -> dict[str, list[np.ndarray]]:

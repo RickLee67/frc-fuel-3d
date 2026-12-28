@@ -1,8 +1,12 @@
-"""Run the ball detection network: consecutive frames in, position, radius and confidence of every ball out.
+"""Run the ball center network: a stretch of consecutive pictures goes in, the position, radius and confidence of every
+ball come out.
 
-To judge one frame, the network also looks at the one before and the one after, so it needs two more frames than it
-gives results for. Its output is four maps at half the resolution. Cell (i, j) stands for pixel (2j, 2i), and its four
-numbers are the log-odds that a ball center is here, the x and y of the center from the cell (px), and log(radius / 8).
+The network looks at one picture before and one after the one it judges, so the first and last can only be neighbors. It
+can also do just some of the pictures.
+
+The output is four half-resolution maps. Grid point (i, j) is (2j, 2i) in the picture, and its four numbers are the
+log-odds that a ball center is here, the x and y offset of the center from the grid point (pixels), and the log of the
+radius divided by 8.
 """
 from __future__ import annotations
 
@@ -51,13 +55,11 @@ def find_peaks(maps: np.ndarray, threshold: float) -> np.ndarray:
 
 
 class BallNet(Network):
-    """The ball detection network.
-
-    Takes a run of frames (n + 2 * around, h, w, 3), with h and w multiples of 4, and returns the output for the middle
-    n of them (n, 4, h/2, w/2).
+    """The ball center network. Takes consecutive pictures (n, h, w, 3), where h and w are multiples of 4, and which of
+    them to do (k,). Returns the output for those, (k, 4, h/2, w/2).
     """
+
+    around = 1                  # frames it looks at on each side of a frame
 
     def __init__(self, path: Path = MODEL_PATH):
         super().__init__(path, "ball detection")
-        probe = np.zeros((5, 32, 32, 3), dtype=np.uint8)
-        self.around = (len(probe) - len(self.start(probe)())) // 2       # frames it looks at on each side of a frame

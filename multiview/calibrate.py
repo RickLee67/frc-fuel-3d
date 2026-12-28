@@ -59,10 +59,10 @@ _BAD_TAG = 1.3
 _FEW_TAGS = 8
 _MISREAD = 25.0            # a tag is misread if the cost falls this much without it (sigma^2) and it doesn't fit
 # Every stay of a view is solved together with its longest one. If that multiplies the residual of the longest
-# one by this factor or more, the stay was filmed by a different camera.
-# A tiny residual grows several times over from almost nothing, so it counts as at least the second number (px).
-# In 58 whole-match videos, the same camera after a knock (173 stays) reached at most 1.3 times and was up to 14
-# cm away. Cuts to other pictures (7 stays) were all at 1.8 times or more and 0.3 to 5 m away.
+# one by this factor or more, the stay was filmed by a different camera. A tiny residual grows several times
+# over from almost nothing, so it counts as at least the second number (px). In 58 whole-match videos, the same
+# camera after a knock (173 stays) reached at most 1.3 times and was up to 14 cm away. Cuts to other pictures (7
+# stays) were all at 1.8 times or more and 0.3 to 5 m away.
 _DRAGGED, _FINEST = 1.5, 0.1
 # Rolling shutter, in 1/60 s per 1000 rows. The sensor takes about 0.9 frames to read one image, which is drawn
 # 1080 rows high in the main view and 528 rows high in the small views.

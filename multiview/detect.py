@@ -1,21 +1,23 @@
-"""Find every ball in the three views of a broadcast video.
+"""Find every ball in the three views of a broadcast.
 
-Each view of each frame goes through the ball detection network (ballnet.py), which returns the position and radius of
-every ball. The network can't tell whether a ball is lying on the floor or moving, so balls at rest are marked
-afterwards, by comparing with the frames before and after.
+For each frame, the picture of each view goes to the ball center network (ballnet.py), which returns the position and
+radius of every ball. A 30 fps camera shows each picture twice in the video. The repeat copies the result of the one
+before it instead of running the network again. The network can't tell a ball lying on the floor from a moving one, so
+the last step uses the frames before and after to mark balls at rest.
 """
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from itertools import count, islice
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from . import sight
+from . import sight, timebase
 from ._jit import njit
 from .ballnet import BallNet, find_peaks
 from .camera import VIEW_RECTS, VIEWS
@@ -23,7 +25,9 @@ from .sight import REGIONS
 from .video import Frames, VideoError
 
 _THRESHOLD = 0.1            # lowest confidence to keep; set low so 3D flights can still claim unclear balls later
-_BLOCK = 4                  # consecutive frames per call of the network
+_BLOCK = 8                  # frames handled at a time
+# how many frames on each side to look at when deciding whether a frame is a repeated picture
+_AROUND = 30
 _IN_FLIGHT = 1              # blocks sent to the network and not finished yet, at most
 _CHANGED = 12               # brightness must differ by more than this to count as a change
 _BOXES_EVERY = 600
@@ -32,6 +36,8 @@ _REST_PIXELS = 1.2
 _REST_SHARE = 0.6
 
 Regions = Mapping[str, tuple[int, int, int, int]]       # view -> where to look for balls: x, y, width, height
+# view -> which pictures of this block went to the network, function that waits for the result
+_Sent = dict[str, tuple[np.ndarray, Callable[[], np.ndarray]]]
 
 
 @dataclass(frozen=True)
@@ -105,36 +111,73 @@ def _resting(frames, x, y, first):
 
 def detect_frames(images: Iterable[np.ndarray], net: BallNet, regions: Regions = REGIONS) -> Iterator[tuple[np.ndarray, np.ndarray]]:
     """Yield (detections, amount of change) for each frame. Detection rows are (view, x, y, radius, confidence)."""
-    clip: list[np.ndarray] = []                 # frames still needed; the first and last are repeated to pad the ends
-    changes: deque[np.ndarray] = deque()
-    running: deque[list[Callable[[], np.ndarray]]] = deque()          # blocks in progress: one wait function per view
-
-    def submit() -> None:
-        running.append([net.start(np.stack([image[y:y + h, x:x + w] for image in clip])) for x, y, w, h in regions.values()])
-        del clip[:_BLOCK]
+    latest: dict[str, np.ndarray] = {}          # the balls found in the last picture that was run, per view
+    # blocks sent but not collected yet: how much each frame changed, what was sent
+    running: deque[tuple[list[np.ndarray], _Sent]] = deque()
 
     def collect() -> Iterator[tuple[np.ndarray, np.ndarray]]:
-        for maps in zip(*(wait() for wait in running.popleft())):
-            if changes:                         # the last block is padded, so drop the extra frames
-                yield _find(maps, regions), changes.popleft()
+        changes, sent = running.popleft()
+        maps = {view: dict(zip(chosen.tolist(), wait())) for view, (chosen, wait) in sent.items()}
+        for k, change in enumerate(changes):
+            for view, done in maps.items():
+                if k in done:                   # the ones that weren't run are repeats, so they copy the one before
+                    latest[view] = _find(done[k], view, regions[view])
+            yield np.concatenate([latest[view] for view in regions]), change
 
-    size = _BLOCK + 2 * net.around
-    previous = None
-    for image in images:
-        if previous is None:
-            clip.extend([image] * net.around)
-        changes.append(changes_between(previous, image))
-        clip.append(image)
-        previous = image
-        if len(clip) == size:
-            submit()
+    for window, changes, fresh in _blocks(images, regions, net.around):
+        sent: _Sent = {}
+        for view, (x, y, w, h) in regions.items():
+            if fresh[view].any():
+                chosen = _worth(fresh[view])
+                sent[view] = chosen, net.start(np.stack([image[y:y + h, x:x + w] for image in window]), chosen + net.around)
+        running.append((changes, sent))
         if len(running) > _IN_FLIGHT:
             yield from collect()
-    if len(changes) > _BLOCK * len(running):    # the last few frames didn't fill a block and haven't been sent
-        clip.extend([previous] * (size - len(clip)))
-        submit()
     while running:
         yield from collect()
+
+
+def _blocks(images: Iterable[np.ndarray], views: Iterable[str],
+            around: int) -> Iterator[tuple[list[np.ndarray], list[np.ndarray], dict[str, np.ndarray]]]:
+    """Blocks of _BLOCK frames, each with around extra pictures on both sides, how much every frame changed, and which
+    frames are new pictures in each view. The first or last picture is repeated where there aren't enough.
+    """
+    images = iter(images)                       # every block reads on from where the last one stopped
+    size = _BLOCK + 2 * around
+    held: list[np.ndarray] = []                 # consecutive pictures still needed
+    changes: list[np.ndarray] = []
+    for start in count(0, _BLOCK):
+        # first read _AROUND frames past this block
+        for image in islice(images, start + _BLOCK + _AROUND - len(changes)):
+            changes.append(changes_between(held[-1] if held else None, image))
+            held.extend([image] * (1 if held else 1 + around))
+        if start >= len(changes):               # end of the video
+            return
+        held.extend(held[-1:] * (size - len(held)))
+        yield held[:size], changes[start:start + _BLOCK], {view: _fresh(changes, start, view) for view in views}
+        del held[:_BLOCK]
+
+
+def _fresh(changes: Sequence[np.ndarray], start: int, view: str) -> np.ndarray:
+    """For the block starting at frame start, whether each frame is a new picture in this view. Only sees _AROUND frames on
+    each side; timebase.estimate decides with the whole match.
+    """
+    low = max(start - _AROUND, 0)
+    near = np.array(changes[low:start + _BLOCK + _AROUND])[:, VIEWS.index(view)]
+    fresh = timebase.updated(near)[start - low:start - low + _BLOCK]
+    fresh[0] |= start == 0                      # the first frame has nothing before it to compare with
+    return fresh
+
+
+def _worth(fresh: np.ndarray) -> np.ndarray:
+    """Which pictures of this block to run; at least one must be new. If more than half are new, run them all, otherwise
+    repeat the last one to fill up half. With only two sizes, the network doesn't have to be prepared again and again.
+    """
+    chosen = np.flatnonzero(fresh)
+    if len(chosen) > _BLOCK // 2:
+        # the network only takes 64-bit; older numpy on Windows defaults to 32-bit
+        return np.arange(_BLOCK, dtype=np.int64)
+    return np.pad(chosen, (0, _BLOCK // 2 - len(chosen)), mode="edge")
 
 
 def changes_between(previous: np.ndarray | None, image: np.ndarray) -> np.ndarray:
@@ -151,13 +194,10 @@ def changes_between(previous: np.ndarray | None, image: np.ndarray) -> np.ndarra
     return np.array(counts, dtype=float)
 
 
-def _find(maps: Iterable[np.ndarray], regions: Regions) -> np.ndarray:
-    """Turn the network output of each view in one frame into detections."""
-    rows = []
-    for part, (view, (x, y, _, _)) in zip(maps, regions.items()):
-        peaks = find_peaks(part, _THRESHOLD)
-        rows.append(np.column_stack([np.full(len(peaks), VIEWS.index(view)), peaks + np.array([x, y, 0, 0], dtype=np.float32)]))
-    return np.concatenate(rows)
+def _find(maps: np.ndarray, view: str, region: tuple[int, int, int, int]) -> np.ndarray:
+    """Network output for one picture -> detections."""
+    peaks = find_peaks(maps, _THRESHOLD)
+    return np.column_stack([np.full(len(peaks), VIEWS.index(view)), peaks + np.array([*region[:2], 0, 0], dtype=np.float32)])
 
 
 def detect_video(video: str | Path, net: BallNet | None = None, start: int = 0, stop: int | None = None,

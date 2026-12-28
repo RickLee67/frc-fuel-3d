@@ -30,12 +30,11 @@ class Network:
     def device(self) -> str:
         return self._backend.device
 
-    def start(self, batch: np.ndarray) -> Callable[[], np.ndarray]:
-        """Start one batch and return a function that waits for it and gives the first output.
-
-        Only OpenVINO works in the background. ONNX Runtime has already finished when this returns.
+    def start(self, *inputs: np.ndarray) -> Callable[[], np.ndarray]:
+        """Submit a batch, in the order of the model's inputs. Returns a function that gives the first output. OpenVINO
+        works in the background and only waits when you call it; ONNX Runtime finishes before returning.
         """
-        return self._backend.start(batch)
+        return self._backend.start(*inputs)
 
 
 class _OpenVino:
@@ -43,8 +42,9 @@ class _OpenVino:
         self._core = openvino.Core()
         self._model = self._core.read_model(path)
         self._place = "GPU" if "GPU" in self._core.available_devices else "CPU"
-        self._compiled: dict[tuple[int, ...], object] = {}       # input shape -> compiled model
-        self._idle: dict[tuple[int, ...], list] = {}             # input shape -> finished requests that can be reused
+        self._compiled: dict[tuple[tuple[int, ...], ...], object] = {}       # size of each input -> compiled model
+        # size of each input -> finished requests that can be reused
+        self._idle: dict[tuple[tuple[int, ...], ...], list] = {}
 
     @property
     def device(self) -> str:
@@ -60,14 +60,14 @@ class _OpenVino:
             self._place = "CPU"
             return self._compile()
 
-    def start(self, batch: np.ndarray) -> Callable[[], np.ndarray]:
-        shape = batch.shape
+    def start(self, *inputs: np.ndarray) -> Callable[[], np.ndarray]:
+        shape = tuple(one.shape for one in inputs)
         if shape not in self._compiled:
-            self._model.reshape(list(shape))
+            self._model.reshape({k: list(size) for k, size in enumerate(shape)})
             self._compiled[shape] = self._compile()
             self._idle[shape] = []
         request = self._idle[shape].pop() if self._idle[shape] else self._compiled[shape].create_infer_request()
-        request.start_async({0: batch}, share_inputs=False)
+        request.start_async(dict(enumerate(inputs)), share_inputs=False)
 
         def wait() -> np.ndarray:
             request.wait()
@@ -86,8 +86,8 @@ class _OnnxRuntime:
         usable = [name for name in wanted if name in onnxruntime.get_available_providers()]
         self._session = onnxruntime.InferenceSession(str(path), providers=usable)
         self.device = f"ONNX Runtime {self._session.get_providers()[0].removesuffix('ExecutionProvider')}"
-        self._input = self._session.get_inputs()[0].name
+        self._names = [one.name for one in self._session.get_inputs()]
 
-    def start(self, batch: np.ndarray) -> Callable[[], np.ndarray]:
-        output = self._session.run(None, {self._input: batch})[0]
+    def start(self, *inputs: np.ndarray) -> Callable[[], np.ndarray]:
+        output = self._session.run(None, dict(zip(self._names, inputs, strict=True)))[0]
         return lambda: output

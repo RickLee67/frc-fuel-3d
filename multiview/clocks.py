@@ -19,7 +19,8 @@ import numpy as np
 from ._jit import njit
 from .track2d import Tracklet
 
-_RANGE = 4.0                # the lag stays within this much of its median (in 1/60 s)
+_RANGE = 4.0                # the delay normally stays this close to its median (1/60 s)
+_BEYOND = 5                 # widen the range only when at least this many balls lie further away
 _GRID = 0.05
 _CREEP = 1.5                # cost of the lag creeping by one step of _GRID
 _JUMP, _BROKEN, _SMALL = 8.0, 2.0, 12.0      # cost of a jump: whole frames, extra if not whole, under half a frame
@@ -27,8 +28,8 @@ _STRAY = 0.05               # probability that a pair of balls is mismatched, so
 UNSTEADY = (0.1, 0.35)      # scatter of a ball's lag beyond its fit error, estimated from the data within these limits
 
 # The camera and the broadcast either run at the same rate, or one runs at 60 Hz and the other at 59.94 Hz.
-# Keys: how much the lag grows per 1/60 s. Values: how much better the score must be than at equal rates.
-# In 40 matches the lag kept shrinking in 18 and kept growing in only 1.
+# Keys: how much the lag grows per 1/60 s. Values: how much better the score must be than at equal rates. In 40
+# matches the lag kept shrinking in 18 and kept growing in only 1.
 _DRIFTS = {0.0: 0.0, -1 / 1001: 3.0, 1 / 1001: 6.0}
 
 _HALF, _LEAST = 6, 3        # frames to look at on each side of a step, and the fewest needed
@@ -216,7 +217,11 @@ def _path(rows: np.ndarray, steps: np.ndarray, centre: float, noise: float, drif
     time, delay, sigma, pair = rows.T
     start = np.floor(time.min())
     cell = np.rint(time - start).astype(np.int64)
-    levels = np.arange(-_RANGE, _RANGE + _GRID / 2, _GRID)
+    apart = np.sort(np.abs(each_ball(rows)[:, 1] - centre))
+    reach = _RANGE
+    if len(apart) >= _BEYOND and apart[-_BEYOND] > _RANGE:
+        reach = np.ceil(apart[-_BEYOND]) + 1
+    levels = np.arange(-reach, reach + _GRID / 2, _GRID)
     _, ball, points = np.unique(pair, return_inverse=True, return_counts=True)
     away = levels - (delay - centre)[:, None]
     reward = np.zeros((cell.max() + 1, len(levels)))

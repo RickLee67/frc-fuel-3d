@@ -18,23 +18,13 @@ the exits. The longer the wait, the less certain the time.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
 
 from ._jit import njit
-from .events import Shot
-from .extend import BallFlight
 
-_HOPELESS = 0.01                                # leave out balls less likely than this; many would match by chance
-# Weights for the log-odds that a ball seen at the opening really went in, one per column of clues, fitted to
-# official AUTO totals:
-# constant; log-odds from events.py; not seen in the main view; extra if only one small view saw it; near the
-# edge of the opening (per 10 cm closer); downward speed (per 2 m/s above 5 m/s); horizontal speed (per 2.5 m/s
-# above 2.5 m/s)
-ENTRY = np.array([-0.32, 0.75, -0.59, -0.93, -0.01, -0.06, -0.21])
 _STUCK, _STUCK_SHAPE, _STUCK_SCALE = 0.03, 4.0, 0.65           # this share gets stuck and takes 2.6 s on average
 _SOONEST, _LATEST = 0.05, 9.0                   # outside this range it can't be the same ball (s)
 # Most balls the HUB lets out per second. Measured directly during nine jams: 9 to 15, median 12, both at the
@@ -44,24 +34,24 @@ _PER_SECOND = 13.0
 _NEARBY, _ABOUT = 0.5, 0.7
 _CROWD = 14.0                                   # above this many balls per second, it counts as equally crowded
 _LEAST_IN, _LEAST_OUT = 0.15, 0.3               # assume at least this many balls per second even when few are seen
-_USUAL = 0.85                                   # share of balls seen by two or more views in a clearly filmed match
+_USUALLY = 6.0                                  # balls that usually drop out per second
+USUAL = 0.85                                    # share of balls seen by two or more views in a clearly filmed match
 # If the exits see less than 60% of what the opening saw within about 5 s either side, the exits are blocked.
 # Two balls are added to both sides first, so a few balls don't trigger it.
 _WHILE, _BLOCKED, _FEW = 5.0, 0.6, 2.0
 _ROUNDS, _SETTLED = 200, 1e-6
+_SURELY = 0.9999                                # leave a little doubt, however sure it is
 
 
 class Habits(NamedTuple):
-    """How often balls are missed, and how the HUB behaves.
-
-    The first seven are fitted to official AUTO totals, like ENTRY. The miss rates are logs of ratios.
+    """How often balls are missed, and how the HUB behaves. The miss rates are logs of ratios. unseen, hidden, hidden_crowd
+    and unaware were tuned to the official score of every period in 89 matches.
     """
 
-    unseen: float = -3.07                       # balls missed at the opening per real one seen, uncrowded and clear
-    unseen_crowd: float = 0.13                  # added per 5 more balls per second nearby
+    unseen: float = -4.35                       # balls missed at the opening per real one seen, in a clear video
     unseen_clear: float = -0.27                 # added per 15 percentage points more balls seen by two or more views
-    hidden: float = -4.40                       # odds that the exits miss a ball that dropped out, if uncrowded
-    hidden_crowd: float = 0.30                  # added per 5 more balls per second nearby
+    hidden: float = -6.92                       # odds that the exits miss a ball that dropped out, if uncrowded
+    hidden_crowd: float = 0.331                 # added per 5 more balls per second nearby
     mix: float = 0.51                           # balls per second: share from what the exits saw, rest from the opening
     # Assume the opening misses this many balls per second even with nothing to suggest it. Usually it is far
     # fewer (6 in 7,908 seconds over 49 full matches), but where the opening is blocked, whole stretches go
@@ -70,6 +60,11 @@ class Habits(NamedTuple):
     roll: float = 1.35                          # time a ball rolls in the HUB before it comes out (s), and its std dev
     roll_spread: float = 0.49
     wait_spread: float = 0.60                   # the wait is only an estimate: its std dev as a fraction of the wait
+    # When many balls are dropping, an exit entry is more likely to be real to begin with. The exit network has
+    # mostly taken that into account already, so the matching has to take it off again, or it would count twice.
+    # This is the share the network did not take into account: 0 means it took all of it, 1 means none, as if
+    # every moment were equally busy.
+    unaware: float = 0.178
 
 
 HABITS = Habits()
@@ -87,66 +82,40 @@ class Pairs:
     left: np.ndarray       # probability that it really dropped out of the HUB
     alone: np.ndarray      # probability that it really dropped out but wasn't seen going in
 
+    def total(self, into: np.ndarray, out: np.ndarray) -> float:
+        """How many balls scored during a span. into and out are the probabilities that each ball seen at the opening and
+        at the exits falls inside it.
 
-@dataclass(frozen=True)
-class Entries:
-    """Every ball seen at the HUB opening."""
-
-    time: np.ndarray       # when it dropped in (s)
-    clues: np.ndarray      # (n, 7): clues to whether it went in, see ENTRY
-    twice: np.ndarray      # seen by two or more views
-    hopeless: np.ndarray
-
-    @staticmethod
-    def of(balls: Sequence[BallFlight], shots: Sequence[Shot]) -> Entries:
-        """shots must all have reached the HUB."""
-        chance = np.array([shot.goal for shot in shots], dtype=float)
-        goal = np.clip(chance, _HOPELESS, 0.985)
-        views = [{view for k in shot.flights for view in balls[k].views} for shot in shots]
-        blind = np.array(["main" not in seen for seen in views], dtype=bool)
-        twice = np.array([len(seen) > 1 for seen in views], dtype=bool)
-        margin = np.array([shot.arrival.margin for shot in shots], dtype=float)
-        velocity = np.array([shot.arrival.velocity for shot in shots], dtype=float).reshape(-1, 3)
-        level = np.hypot(velocity[:, 0], velocity[:, 1])
-        clues = np.stack([np.ones(len(goal)), np.log(goal / (1 - goal)), blind, blind & ~twice, np.clip((0.1 - margin) / 0.1, 0, 2),
-                          np.clip((-velocity[:, 2] - 5) / 2, -2, 2), np.clip(level / 2.5 - 1, -1, 2)], axis=1)
-        return Entries(np.array([shot.arrival.time for shot in shots], dtype=float), clues, twice, chance <= _HOPELESS)
-
-    def odds(self, weights: np.ndarray = ENTRY) -> np.ndarray:
-        """Odds that each ball really went in, before looking at the exits."""
-        return np.where(self.hopeless, 0.0, np.exp(self.clues @ weights))
-
-    def clear(self, odds: np.ndarray) -> float:
-        """Share of scored balls that two or more views saw; _USUAL if there are none."""
-        real = odds / (1 + odds)
-        return float(real[self.twice].sum() / real.sum()) if real.sum() > 0 else _USUAL
+        Balls seen at the exits count at the time they dropped out. Balls seen only at the opening, or on neither side,
+        count at their estimated time.
+        """
+        return float(self.left @ out + (self.entered - self.both + self.unseen) @ into)
 
 
-def pair(enter: np.ndarray, odds_in: np.ndarray, leave: np.ndarray, odds_out: np.ndarray, clear: float = _USUAL, habits: Habits = HABITS,
+def pair(enter: np.ndarray, real_in: np.ndarray, leave: np.ndarray, real_out: np.ndarray, clear: float = USUAL, habits: Habits = HABITS,
          dark: np.ndarray = _NEVER) -> Pairs:
-    """Combine what was seen at the opening and at the exits of one HUB.
+    """Combine all the balls of one alliance.
 
-    enter and leave are the times a ball was seen at the opening and at the exits (s, in any order), odds_in and
-    odds_out are the odds that each one is real, clear is the share of scored balls that two or more views saw, and dark
-    (k, 2) lists the spans when no view showed the exits.
+    enter and leave are the times (s, in any order) when balls were seen at the opening and at the exits. real_in and
+    real_out are the probabilities that each one really went in or really dropped out. clear is the share of the balls
+    that went in that two or more views saw, and dark (k, 2) are the spans when no view showed the exits.
     """
     begin = float(min([*enter, *leave], default=0.0))
     order_in, order_out = np.argsort(enter, kind="stable"), np.argsort(leave, kind="stable")
-    entered, both, unseen, leaving, left, alone = _solve(enter[order_in] - begin, leave[order_out] - begin, odds_in[order_in],
-                                                         odds_out[order_out], clear, habits, dark - begin)
+    entered, both, unseen, leaving, left, alone = _solve(enter[order_in] - begin, leave[order_out] - begin, np.minimum(real_in[order_in], _SURELY),
+                                                         np.minimum(real_out[order_out], _SURELY), clear, habits, dark - begin)
     back_in, back_out = np.argsort(order_in), np.argsort(order_out)
     return Pairs(entered[back_in], both[back_in], unseen[back_in], leaving[back_in] + begin, left[back_out], alone[back_out])
 
 
 @njit(cache=True)
-def _solve(enter: np.ndarray, leave: np.ndarray, odds_in: np.ndarray, odds_out: np.ndarray, clear: float, habits: Habits, dark: np.ndarray):
+def _solve(enter: np.ndarray, leave: np.ndarray, real_in: np.ndarray, real_out: np.ndarray, clear: float, habits: Habits, dark: np.ndarray):
     """The work behind pair, with all times sorted. Returns the six fields of Pairs."""
-    real_in, real_out = odds_in / (1 + odds_in), odds_out / (1 + odds_out)
+    odds_out = real_out / (1 - real_out)
     start = _queue(enter, real_in)
     due = start + habits.roll
     # missed: balls the opening missed per real one seen. seen: probability that the exits see a scored ball.
-    missed = np.exp(habits.unseen + habits.unseen_crowd * _crowd(enter, enter, real_in)
-                    + habits.unseen_clear * max((clear - _USUAL) / 0.15, -4.0))
+    missed = math.exp(habits.unseen + habits.unseen_clear * max((clear - USUAL) / 0.15, -4.0))
     filmed = _filmed(due, start - enter, dark, habits)
     plain = 1 / (1 + np.exp(habits.hidden + habits.hidden_crowd * _crowd(due, leave, real_out)))
     # probability of being seen, if filmed; a ball seen at an exit was filmed, so matching uses this
@@ -154,9 +123,10 @@ def _solve(enter: np.ndarray, leave: np.ndarray, odds_in: np.ndarray, odds_out: 
     seen = plain * filmed
     # At the time of each ball seen at an exit: balls per second that the opening missed (hidden), and balls per
     # second dropping out in total (busy).
-    hidden = _density(leave, due, real_in * missed, _ABOUT) + habits.stray
-    busy = (habits.mix * (_density(leave, leave, real_out, _NEARBY) + _LEAST_OUT)
-            + (1 - habits.mix) * (_density(leave, due, real_in * (1 + missed) * plain, _ABOUT) + _LEAST_IN))
+    hidden = density(leave, due, real_in * missed, _ABOUT) + habits.stray
+    busy = (habits.mix * (density(leave, leave, real_out, _NEARBY) + _LEAST_OUT)
+            + (1 - habits.mix) * (density(leave, due, real_in * (1 + missed) * plain, _ABOUT) + _LEAST_IN))
+    busy = busy ** (1 - habits.unaware) * _USUALLY ** habits.unaware
     # Weight of staying unmatched. A ball at the opening was a mistake or was missed at the exits; a ball at an
     # exit was a mistake or was missed at the opening.
     single_in, stranger = 1 - real_in * seen, odds_out * hidden / busy
@@ -180,8 +150,10 @@ def _queue(enter: np.ndarray, real: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True)
-def _density(when: np.ndarray, time: np.ndarray, weight: np.ndarray, spread: float) -> np.ndarray:
-    """Balls per second around each of these times."""
+def density(when: np.ndarray, time: np.ndarray, weight: np.ndarray, spread: float) -> np.ndarray:
+    """Balls per second around the times in when. time and weight are the time and weight of each ball, and spread is how
+    far to look either side (std dev, s).
+    """
     total = np.zeros(len(when))
     for i in range(len(when)):
         for j in range(len(time)):
@@ -194,7 +166,7 @@ def _density(when: np.ndarray, time: np.ndarray, weight: np.ndarray, spread: flo
 @njit(cache=True)
 def _crowd(when: np.ndarray, time: np.ndarray, weight: np.ndarray) -> np.ndarray:
     """How crowded these times are, in units of 5 balls per second."""
-    return np.minimum(_density(when, time, weight, _NEARBY), _CROWD) / 5
+    return np.minimum(density(when, time, weight, _NEARBY), _CROWD) / 5
 
 
 @njit(cache=True)
@@ -217,8 +189,9 @@ def _open(due: np.ndarray, real_in: np.ndarray, leave: np.ndarray, real_out: np.
 
     If balls went in but hardly any were seen coming out, the exits are blocked, and not seeing one doesn't mean a miss.
     """
-    scale = _WHILE * math.sqrt(2 * math.pi)                      # from balls per second (_density) to a number of balls
-    out, into = scale * _density(due, leave, real_out, _WHILE), scale * _density(due, due, real_in, _WHILE)
+    # density is in balls per second; times this, it is the number of balls around then
+    scale = _WHILE * math.sqrt(2 * math.pi)
+    out, into = scale * density(due, leave, real_out, _WHILE), scale * density(due, due, real_in, _WHILE)
     return np.minimum((out + _FEW) / (into + _FEW) / _BLOCKED, 1.0)
 
 

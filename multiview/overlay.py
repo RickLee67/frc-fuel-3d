@@ -1,10 +1,9 @@
 """Draw the result over the broadcast and save it as a video that any player can open.
 
 All three views get the 3D paths of the balls, a 3D outline of each HUB with its count so far, and a ring and a number
-for each of the six robots. The main view also shows how many each team and each human player has scored.
-A solid ring means the robot was really seen, a dashed one that its position is estimated. A question mark after the
-number means the team or the position is uncertain.
-The scoreboard and the other broadcast graphics are never covered.
+for each of the six robots. The main view also shows how many each team and each human player has scored. A solid ring
+means the robot was really seen, a dashed one that its position is estimated. A question mark after the number means the
+team or the position is uncertain. The scoreboard and the other broadcast graphics are never covered.
 """
 from __future__ import annotations
 
@@ -27,7 +26,7 @@ from PIL import Image, ImageDraw, ImageFont
 from . import field
 from .calibrate import Period
 from .camera import FRAME_SIZE, VIEWS, Camera
-from .events import Shot
+from .events import Arrival, Shot
 from .field import ALLIANCES
 from .result import MatchResult, put_in_place
 from .scoreboard import Phase
@@ -171,26 +170,26 @@ class _Ball(NamedTuple):
 def _balls(result: MatchResult) -> list[_Ball]:
     balls = []
     for i in result.kept:
-        shot, scored = result.shots[i], bool(result.scored[i] > 0.5)
-        time, path = _route(result, shot)
+        shot, hit, scored = result.shots[i], result.hit(i), bool(result.scored[i] > 0.5)
+        time, path = _route(result, shot, hit)
         above = np.flatnonzero(path[:, 2] > 0.05)                # a launch traced back too far starts below the floor
         if len(time) < 4 or not len(above):
             continue
         if scored:
-            colour = _INK[shot.arrival.alliance]
+            colour = _INK[hit.alliance]
         elif result.target(i) == "pass":
             colour = _PASS
         else:
             colour = _MISS
-        balls.append(_Ball(time[above[0]:], path[above[0]:], colour, scored, shot.arrival.time if scored else np.inf, shot.overlooked))
+        balls.append(_Ball(time[above[0]:], path[above[0]:], colour, scored, hit.time if scored else np.inf, shot.overlooked))
     return balls
 
 
-def _route(result: MatchResult, shot: Shot) -> tuple[np.ndarray, np.ndarray]:
+def _route(result: MatchResult, shot: Shot, hit: Arrival | None) -> tuple[np.ndarray, np.ndarray]:
     """A ball's times (n,) and positions (n, 3), _FINE seconds apart, from launch to the HUB or its last sighting."""
     flights = [result.found.balls[k] for k in shot.flights]
     start = shot.launch.time if shot.launch else flights[0].start
-    stop = shot.arrival.time if shot.arrival else flights[-1].end
+    stop = hit.time if hit else flights[-1].end
     time = np.arange(start, stop + _FINE / 2, _FINE)
     owner = np.searchsorted([ball.start for ball in flights], time, side="right").clip(1) - 1
     path = np.empty((len(time), 3))
@@ -461,9 +460,8 @@ def spread(home: np.ndarray, size: np.ndarray, fixed: Sequence[tuple[float, floa
     """Move badges apart until every one can be read.
 
     home (n, 2) is where the centers would like to be and size (n, 2) is width and height. Two that overlap each give
-    way by half, in the direction where they overlap less, and keep the order they had in home.
-    fixed are the ones that can't move, each as (center x, y, width, height), and width is how wide the view is. Returns
-    the new centers (n, 2).
+    way by half, in the direction where they overlap less, and keep the order they had in home. fixed are the ones that
+    can't move, each as (center x, y, width, height), and width is how wide the view is. Returns the new centers (n, 2).
     """
     at, half = home.copy(), size / 2
     for _ in range(40):
